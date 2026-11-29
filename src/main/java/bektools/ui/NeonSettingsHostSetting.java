@@ -6,8 +6,10 @@ import arc.func.Prov;
 import arc.input.KeyCode;
 import arc.scene.Element;
 import arc.scene.Group;
+import arc.scene.event.EventListener;
 import arc.scene.event.InputEvent;
 import arc.scene.event.Touchable;
+import arc.scene.event.VisibilityEvent;
 import arc.scene.ui.Button;
 import arc.scene.ui.Dialog;
 import arc.scene.ui.Label;
@@ -144,12 +146,14 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
         private Cell<HostAnchor> anchorCell;
 
         private Dialog mountedDialog;
+        private EventListener dialogHideListener;
         private final Seq<SavedSiblingState> hiddenSiblings = new Seq<>();
         private boolean inlineMounted;
         private float lastInlineWidthDp = -1f;
         private float lastInlineHeightDp = -1f;
         private float lastFullScreenWidth = -1f;
         private float lastFullScreenHeight = -1f;
+        private long lastSyncFrame = -1L;
         private boolean fullScreenDisabled;
         private boolean exiting;
         private boolean disposed;
@@ -174,6 +178,12 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
 
         void sync(){
             if(disposed) return;
+
+            long frame = Core.graphics != null ? Core.graphics.getFrameId() : -1L;
+            if(frame >= 0L && frame == lastSyncFrame){
+                return;
+            }
+            lastSyncFrame = frame;
 
             boolean attachedToScene = categoryTable.getScene() != null;
             if(!attachedToScene){
@@ -241,8 +251,16 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
             mountedDialog = dialog;
             suppressSiblings(dialog);
 
+            dialogHideListener = event -> {
+                if(event instanceof VisibilityEvent && ((VisibilityEvent)event).isHide()){
+                    unmountFullScreen();
+                }
+                return false;
+            };
+            dialog.addListener(dialogHideListener);
+
             workbench.remove();
-            workbench.setFullScreenMode(true);
+            workbench.prepareFullScreenMode();
             workbench.setFillParent(true);
             workbench.visible = true;
             workbench.touchable = Touchable.enabled;
@@ -332,6 +350,10 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
         private void unmountFullScreen(){
             Dialog dialog = mountedDialog;
             mountedDialog = null;
+            if(dialog != null && dialogHideListener != null){
+                dialog.removeListener(dialogHideListener);
+            }
+            dialogHideListener = null;
             lastFullScreenWidth = -1f;
             lastFullScreenHeight = -1f;
 
@@ -405,36 +427,30 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
         void exitCategoryToSettingsMenu(){
             Dialog dialog = mountedDialog != null ? mountedDialog : findAncestorDialog(categoryTable);
             exiting = true;
-            if(Core.app != null){
-                Core.app.post(() -> exiting = false);
-            }
 
             unmountFullScreen();
             unmountInline();
 
-            if(dialog == null) return;
+            if(dialog == null){
+                exiting = false;
+                return;
+            }
 
             Button backBtn = findBackButton(dialog.buttons);
             if(backBtn != null){
                 backBtn.fireClick();
-            }
-
-            if(isCategoryStillMounted(dialog) && backBtn != null){
-                backBtn.change();
-            }
-
-            if(isCategoryStillMounted(dialog)){
+            }else{
                 InputEvent esc = new InputEvent();
                 esc.type = InputEvent.InputEventType.keyDown;
                 esc.keyCode = KeyCode.escape;
                 dialog.fire(esc);
+
+                if(isCategoryStillMounted(dialog) && !dialog.hasActions()){
+                    dialog.hide();
+                }
             }
 
-            if(isCategoryStillMounted(dialog)){
-                dialog.hide();
-            }
-
-            if(!isCategoryStillMounted(dialog)){
+            if(!isCategoryStillMounted(dialog) || !dialog.isShown()){
                 exiting = false;
             }
         }
@@ -498,7 +514,7 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
                     }
                 }
             }
-            return candidates.first();
+            return null;
         }
 
         private static void collectButtons(Group group, Seq<Button> out){

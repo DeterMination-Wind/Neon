@@ -27,6 +27,7 @@ import mindustry.ui.Styles;
 import mindustry.ui.dialogs.SettingsMenuDialog;
 
 import java.lang.reflect.Field;
+import java.util.WeakHashMap;
 
 /**
  * Post-build visual and layout normalizer for sub-mod settings rendered inside {@link SubmodSettingsHostTable}.
@@ -563,8 +564,12 @@ public final class SettingsVisualNormalizer{
         }
     }
 
+    private static final WeakHashMap<Table, Boolean> observedDynamicWrappers = new WeakHashMap<>();
+
     /** Re-normalizes wrapper tables that rebuild their children dynamically on toggle (e.g. StealthPath Pro Mode). */
     private static void installDynamicWrapperObserver(Table wrapper, float contentWidth){
+        if(wrapper == null || observedDynamicWrappers.containsKey(wrapper)) return;
+        observedDynamicWrappers.put(wrapper, Boolean.TRUE);
         final Element[] lastFirstChild = {wrapper.getChildren().isEmpty() ? null : wrapper.getChildren().first()};
         final int[] lastCount = {wrapper.getChildren().size};
         wrapper.update(() -> {

@@ -10,6 +10,7 @@ import arc.scene.ui.CheckBox;
 import arc.scene.ui.Image;
 import arc.scene.ui.Label;
 import arc.scene.ui.Slider;
+import arc.scene.ui.TextButton;
 import arc.scene.ui.TextField;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Stack;
@@ -415,11 +416,15 @@ public final class RbmStyle{
                     ic.setColor(VscodeSettingsStyle.accentColor());
                     row.add(ic).size(settingIconSize).padRight(8f).padLeft(4f);
                 }
-                row.button(title, VscodeSettingsStyle.flatButtonStyle(), action)
+                TextButton btn = row.button(title, VscodeSettingsStyle.flatButtonStyle(), () -> {
+                    if(action != null) action.run();
+                })
                     .growX()
                     .minWidth(0f)
                     .height(36f)
-                    .padLeft(icon == null ? 4f : 0f);
+                    .padLeft(icon == null ? 4f : 0f)
+                    .get();
+                addDesc(btn);
             }).minWidth(0f).maxWidth(cellMaxWidthCap()).growX().fillX().left().padTop(settingTopPad).padLeft(0f).padRight(0f);
             table.row();
         }

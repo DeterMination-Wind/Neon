@@ -7,6 +7,7 @@ import arc.scene.ui.Button;
 import arc.scene.ui.Image;
 import arc.scene.ui.Label;
 import arc.scene.ui.ScrollPane;
+import arc.scene.ui.TextField;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
@@ -141,6 +142,11 @@ public class NeonSettingsWorkbench extends Table{
         return fullScreenMode;
     }
 
+    void prepareFullScreenMode(){
+        this.fullScreenMode = true;
+        setBackground(VscodeSettingsStyle.fullScreenPanelBackground());
+    }
+
     public void setFullScreenMode(boolean fullScreen){
         if(this.fullScreenMode == fullScreen){
             syncSafeAreaMargins();
@@ -262,11 +268,14 @@ public class NeonSettingsWorkbench extends Table{
         float nextH = computeWorkbenchHeightDp();
         boolean nextWide = nextW >= wideBreakpointDp;
         boolean nextBalanced = shouldBalanceHeaderSpacer(nextW);
-        boolean significantWidth = Math.abs(nextW - currentWidthDp) >= 2f;
-        boolean significantHeight = Math.abs(nextH - currentHeightDp) >= 2f;
-        if(nextWide != wideMode || nextBalanced != headerBalancedWithSpacer || significantWidth || significantHeight){
+        boolean wideChanged = nextWide != wideMode;
+        boolean balancedChanged = nextBalanced != headerBalancedWithSpacer;
+        boolean significantWidth = Math.abs(nextW - currentWidthDp) >= 16f;
+        currentHeightDp = nextH;
+
+        boolean textFieldFocused = Core.scene != null && Core.scene.getKeyboardFocus() instanceof TextField;
+        if(wideChanged || balancedChanged || (significantWidth && !textFieldFocused)){
             currentWidthDp = nextW;
-            currentHeightDp = nextH;
             wideMode = nextWide;
             if(!layoutPending){
                 layoutPending = true;
@@ -452,6 +461,9 @@ public class NeonSettingsWorkbench extends Table{
         }
         activeTab = tab;
         narrowPage = NarrowPage.LIST;
+        if(!searchQuery.isEmpty()){
+            searchQuery = "";
+        }
         if(activeTab != NeonSettingsTab.OVERVIEW){
             selectedModuleId = resolveSelectionForTab(activeTab);
         }
@@ -492,7 +504,7 @@ public class NeonSettingsWorkbench extends Table{
             if(!visible.isEmpty() && !containsModule(visible, selectedModuleId)){
                 NeonSettingsModule first = visible.first();
                 selectedModuleId = first.moduleId;
-                sidebar.setSelectedModuleId(selectedModuleId);
+                sidebar.setSelectedModuleIdSilent(selectedModuleId);
                 detailPane.showModule(first, false, rightPaneWidthDp(), true);
             }
         }

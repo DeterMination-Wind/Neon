@@ -157,6 +157,10 @@ public class NeonSubmodSidebar extends Table{
         rebuildList();
     }
 
+    void setSelectedModuleIdSilent(String moduleId){
+        this.selectedModuleId = moduleId;
+    }
+
     public void refreshStates(){
         rebuildFilterBar();
         rebuildList();

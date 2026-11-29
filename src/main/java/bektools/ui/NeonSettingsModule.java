@@ -56,7 +56,7 @@ public final class NeonSettingsModule{
     public void setSwitchOn(boolean value){
         if(enableKey == null || Core.settings == null) return;
         Core.settings.put(enableKey, value);
-        if(onSwitchChanged != null){
+        if(available && onSwitchChanged != null){
             onSwitchChanged.get(value);
         }
     }

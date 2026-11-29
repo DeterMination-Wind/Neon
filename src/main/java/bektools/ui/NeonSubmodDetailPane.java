@@ -177,18 +177,19 @@ public class NeonSubmodDetailPane extends Table{
                 masterSwitch.changed(() -> {
                     boolean next = masterSwitch.isChecked();
                     module.setSwitchOn(next);
-                    if(hoistedEnableCallback != null){
+                    if(module.available && module.onSwitchChanged == null && hoistedEnableCallback != null){
                         try{
                             hoistedEnableCallback.get(next);
                         }catch(Throwable ignored){
                         }
                     }
-                    rebuildHeader();
                     if(!module.available){
                         rebuildBody(false);
                     }
                     if(onStateMutated != null){
                         onStateMutated.run();
+                    }else{
+                        rebuildHeader();
                     }
                 });
 

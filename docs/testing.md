@@ -9,7 +9,7 @@ Neon 的自动化测试规模精简，采用 `main()` 断言式的 `JavaExec` �
 | 任务 | 主类 | 覆盖内容 |
 | --- | --- | --- |
 | `dataImagePackerCompatTest` | `bektools.DataImagePackerCompatTest` | `DataImagePacker` 兼容性回归 |
-| `pinyinScopeContextTest` | `pinyinsearchsupport.ui.PinyinScopeContextTest` | 拼音搜索的场景作用域（验证生效界面范围） |
+| `pinyinScopeContextTest` | `pinyinsearchsupport.ui.PinyinScopeContextTest` | 拼音搜索场景作用域、索引缓存/代理对、模糊匹配、文本代理与 `FieldDispatcher` 重入防护回归 |
 | `versionUtilTest` | `modupdater.features.VersionUtilTest` | 发布标签与版本码换算（含历史格式） |
 
 ```powershell

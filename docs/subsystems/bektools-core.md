@@ -31,7 +31,7 @@ BekToolsModX extends BekToolsMod     ← MDtX 入口（mainX）
 - `markBundled`、`initializeModule` 与 `initializeFeature` 在入口处均会先检查 `isModuleGatedOut(moduleId)`：当主开关关闭时直接短路，不构造对象、不调用 `init()`、不注册任何钩子或监听器，并将该模块记入 `gatedModules`。`gatedModules` 与 `moduleFailures` 彼此独立：前者代表用户主动关闭，后者代表初始化失败。
 - 语义为**重启生效**：Java 类无法在运行期卸载，因此关闭主开关保证“下次启动不加载”；本次会话内则依赖模块自身的运行期开关检查（若已实现）停止行为。
 - 只有 `usage-reporter` 没有加载门，它作为纯遥测基础设施始终加载。`ocb`（OverlayUI 兼容层）同样受主开关控制（`ocb-enabled`，默认开启）：它在原版客户端为其他模块绑定 `mindustryX.features.ui.OverlayUI`；关闭后原版客户端不再提供任何悬浮窗口（无齿轮按钮、无 `Z` 键，且 `registerWindow` 退化为空操作），内嵌冻结副本 `neoncompat.overlay` 仅在 ocb 构造失败时兜底（详见 [overlay-compat.md](overlay-compat.md)）。
-- 没有自带开关（或完全没有设置项）的模块通过 `ModuleEntry.neonSwitch` 标记，由 Neon 使用 `RbmStyle.IconCheckSetting` 在对应分组首行渲染主开关；配置键沿用各模块自身前缀（多为 `<prefix>-enabled`，如 `smp-enabled`、`ls-enabled`、`random-enabled`、`lockattack-enabled`）。
+- 没有自带开关（或完全没有设置项）的模块通过 `NeonSettingsModule.neonSwitch` 标记，由 Neon 工作台在总览卡片与详情页头卡统一渲染主开关；配置键沿用各模块自身前缀（多为 `<prefix>-enabled`，如 `smp-enabled`、`ls-enabled`、`random-enabled`、`lockattack-enabled`）。
 
 随后在 `ClientLoadEvent` 阶段执行：
 
@@ -54,25 +54,24 @@ BekToolsModX extends BekToolsMod     ← MDtX 入口（mainX）
 - 当 `isModuleFailed(moduleId)` 为 `true` 时，后续针对同一模块的所有初始化和注册调用都会**直接短路**，首个异常即为唯一记录的根因。
 - `recordModuleFailure` 确保每个模块只记录首次异常，并输出日志 `"failed; continuing without it"`。
 - 涉及顺序敏感资源时需格外谨慎：例如 `profiler` 窗口必须在 `customMarker` / `bss` 之后初始化或做同等隔离，避免“后续模块失败却留下幽灵窗口”（源码注释已明确标出此坑）。
-- 失败可见性：所有初始化失败的模块都会在设置页尾部追加 `@bektools.module.failed` 错误分组并展示原因，绝不静默消失。
+- 失败可见性：所有初始化失败的模块都会在设置工作台总览页与详情页标记为 `ModuleRuntimeState.FAILED`，展示 `@bektools.module.failed` 状态横幅与异常原因，绝不静默消失。
 
 ## 设置系统
 
-`registerSettings()` 通过 `settingsRegistered` 标志防重入，整个生命周期只执行一次：
+`registerSettings()` 通过 `settingsRegistered` 标志防重入，整个生命周期只执行一次，并将 32 个模块统一收口为标签化双栏工作台（`bektools/ui/`）：
 
 1. 调用 `snapshotSubmodStates()` 收集各模块诊断快照（包含模块可用性与当前启用状态，供会话结束遥测使用；例如建造透视是否启用、翻译功能未标记外语服务器则视为未启用、地理围栏是否已配置控制键等动态状态均在此计算）。
-2. 按 `moduleId` 依次将各模块的 `bekBuildSettings(SettingsTable)` 内容挂载进统一分组；分组标题与说明走 bundle key（无设置项的模块使用 `bektools.section.<id>.none` 占位），样式统一使用 `bektools.ui.RbmStyle`（子标题、勾选框、滑块、文本行、间距组件等，见 `bektools/ui/VscodeSettingsStyle.java`）。
-3. 启动期被加载门短路的模块（`gatedModules`）不调用其 builder，改由 `addUnloadedPlaceholder` 渲染 Neon 自绘的主开关及 `@bektools.module.disabled` / `@bektools.module.restart` 提示；`neonSwitch` 模块在正常分组首行同样由 Neon 渲染主开关。
-4. 在设置页尾部追加所有失败模块的错误分组。
+2. 通过 `buildModuleEntries()` 将全部模块声明为 `NeonSettingsModule`，归入 5 个顶部标签页（总览 / 建造与物流 / 战场与视野 / 逻辑与编辑 / 工具与核心），并在 `ui.settings` 分类中只注册单一宿主项 `NeonSettingsHostSetting`。
+3. `NeonSettingsWorkbench` 负责整体布局：宽屏下采用「左侧 `NeonSubmodSidebar`（搜索、状态筛选、实时状态点）+ 右侧 `NeonSubmodDetailPane`（固定头卡、统一主开关、5 态 `ModuleRuntimeState` 横幅、独立滚动子设置区）」，窄屏（逻辑宽度 `< 720dp`）自动降级为列表/详情双栈导航；总览页由 `NeonOverviewPane` 呈现；独立进入 Neon 分类时 `NeonSettingsHostSetting` 自动全屏接管设置对话框并提供返回入口。
+4. 启动期被加载门短路的模块（`gatedModules`）及初始化失败的模块（`moduleFailures`）不调用其 builder，而在头卡与横幅中直接展示对应生命周期状态（`DISABLED` / `PENDING_ENABLE` / `PENDING_DISABLE` / `FAILED`）与提示；子模组设置项由 `SubmodSettingsHostTable` 内联渲染，并经 `SettingsVisualNormalizer` 与 `RbmStyle` / `VscodeSettingsStyle` 统一视觉与宽度约束。
 
 ## 设置页渲染陷阱（MindustryX）
 
 MindustryX 的 `SettingsTable.act()` 会在 `list.size` 发生变化时自动触发重建（`lastSize` 短路），这与原版行为不同。以下写法均为适配该行为，修改前请先阅读源码注释：
 
-- `NestedSettingsTable.build()` 属于有意的运行期覆盖，**不要添加 `@Override`**：原版并不存在该可覆盖方法，仅在 MindustryX 运行时会分派到它。
-- `finishBuild()` 会使 `list` 从 0 增长至 N，并只重放 `pref()` 项；若不抑制重建，会导致内容重放、子分组折叠并额外追加原版 reset 按钮。
-- `redrawSettings()` 负责手动清空并重建；`addModuleGroupPref()` 必须走 `pref()`，直接 `add()` 的元素会在重建时被清空。
-- 切勿为了“风格统一”删除上述覆盖或 `suppressRebuild`；改动设置页渲染后，务必在原版与 MindustryX 两条路径上分别手测。
+- 外层分类仅注册单一 `NeonSettingsHostSetting`，使外层 `SettingsTable` 的 `list.size` 恒为 1，从根源避免外层触发意外重建或追加多余 reset 按钮。
+- `SubmodSettingsHostTable.build()` 属于有意的运行期覆盖，**不要添加 `@Override`**：原版并不存在该可覆盖方法，仅在 MindustryX 运行时会分派到它；覆写为直接 `return this;` 且不执行 `clearChildren()`，既阻断 MindustryX 自动重建，又完整保留子模组直接 `table.add()` 添加的自定义行。
+- 切勿为了“风格统一”删除 `SubmodSettingsHostTable.build()` 或拆分外层宿主项；改动设置页渲染后，务必在原版与 MindustryX 两条路径上分别手测。
 
 ## 客户端指令
 

@@ -90,6 +90,10 @@ public final class ExprIntrinsics{
         default String indexIntrinsic(String kind){
             return null;
         }
+        /** kind 的下标写糖 intrinsic 名（如 list → vector_set、map → map_set）；null = 不支持。 */
+        default String indexWriteIntrinsic(String target){
+            return null;
+        }
         /**
          * 该内存块是否是本 provider 的已声明结构（容器声明的内存块、span 的成员块…）。
          * 折叠链把「落在结构内存块上的 {@code read}」也算作链节点，这样 {@link #foldAt}
@@ -151,6 +155,19 @@ public final class ExprIntrinsics{
             if(existing == provider || existing.getClass() == provider.getClass()) return;
         }
         providers.add(provider);
+    }
+
+    /** All registered intrinsic call names (canonical casing, for autocomplete). */
+    public static List<String> registeredCallNames(){
+        List<String> out = new ArrayList<>();
+        for(Provider provider : providers){
+            String[] names = provider.callNames();
+            if(names == null) continue;
+            for(String n : names){
+                if(n != null && !n.isEmpty()) out.add(n);
+            }
+        }
+        return out;
     }
 
     /** 是否存在注册了该名字（不区分大小写、不考虑遮蔽）的 intrinsic。 */
@@ -385,6 +402,31 @@ public final class ExprIntrinsics{
         if(kind == null) return null;
         for(Provider provider : providers){
             String intrinsic = provider.indexIntrinsic(kind);
+            if(intrinsic != null) return intrinsic;
+        }
+        return null;
+    }
+
+    /**
+     * 下标写糖解析：把 {@code target[index] = value} 的接收者解析成写操作 intrinsic 规范名
+     * （如 {@code list} → {@code vector_set}、{@code map} → {@code map_set}、
+     * {@code bitset} → {@code bitset_set}、{@code chain} → {@code chain_set}）。
+     * 先查 analyze 阶段的 {@code declaredKinds}，缺失时回退到当前已激活模块注册表（{@link Provider#kindOf}）。
+     */
+    public static String resolveIndexWrite(String target){
+        if(target == null || target.isEmpty()) return null;
+        String kind = declaredKinds.get(target);
+        if(kind != null){
+            for(Provider provider : providers){
+                String intrinsic = provider.indexWriteIntrinsic(kind);
+                if(intrinsic != null) return intrinsic;
+            }
+        }
+        ExprCompiler.Var receiver = new ExprCompiler.Var(target);
+        for(Provider provider : providers){
+            String activeKind = provider.kindOf(receiver);
+            if(activeKind == null) continue;
+            String intrinsic = provider.indexWriteIntrinsic(activeKind);
             if(intrinsic != null) return intrinsic;
         }
         return null;

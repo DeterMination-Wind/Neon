@@ -83,6 +83,27 @@ public final class MlogLint{
         "playsound", "playmusic", "setmarker", "makemarker", "localeprint"
     )));
 
+    /** LogicSugar custom statement kinds registered via LAssembler.customParsers. */
+    private static final Set<String> SUGAR_KINDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "forbegin", "whilebegin", "switchbegin", "ifbegin", "case", "default", "elseif", "else",
+        "break", "continue", "blockend", "forend", "whileend", "switchend",
+        "funcdef", "funccall", "return",
+        "array", "arrayinit", "matrix", "span", "record", "const", "printfmt",
+        "stack", "queue", "deque", "bitset", "map", "uset", "list", "heap", "chain",
+        "datacall",
+        "unitbind", "unitnext", "unitforbegin", "unitfree"
+    )));
+
+    /** True when {@code kind} is a known LogicSugar statement keyword. */
+    public static boolean isSugarKind(String kind){
+        return kind != null && SUGAR_KINDS.contains(kind);
+    }
+
+    /** True when {@code kind} is one of the 53 vanilla Mindustry @RegisterStatement ids. */
+    public static boolean isKnownVanillaKind(String kind){
+        return kind != null && KNOWN_KINDS.contains(kind);
+    }
+
     /** Lints a tokenized statement list; findings come back in line order. */
     public static List<Warning> lint(List<String[]> lines){
         List<Warning> result = new ArrayList<>();
@@ -105,8 +126,16 @@ public final class MlogLint{
         add(result, unknownOp(line, tokens));
         add(result, assignToLiteral(line, tokens));
         add(result, emptyJumpCondition(line, tokens));
-        add(result, selfJump(line, tokens));
-        add(result, jumpOutOfRange(line, tokens, lineCount));
+        Integer target = jumpTarget(tokens);
+        if(target != null){
+            if(target.intValue() == line){
+                result.add(warn(line, Severity.WARNING, "self-jump",
+                    "jump " + target + " targets its own instruction (infinite loop)"));
+            }else if(target.intValue() < 0 || target.intValue() >= lineCount){
+                result.add(warn(line, Severity.WARNING, "jump-out-of-range",
+                    "jump target " + target + " is outside the program (valid targets 0.." + (lineCount - 1) + ")"));
+            }
+        }
         return result;
     }
 
@@ -122,16 +151,16 @@ public final class MlogLint{
         switch(tokens[0]){
             case "set":
                 return tokens.length == 3 ? null
-                    : badArgs(line, "set", "'set <to> <from>'", 3);
+                    : badArgs(line, "set", "'set <to> <from>'", tokens.length);
             case "op":
                 return tokens.length == 5 ? null
-                    : badArgs(line, "op", "'op <operator> <dest> <a> <b>'", 5);
+                    : badArgs(line, "op", "'op <operator> <dest> <a> <b>'", tokens.length);
             case "sensor":
                 return tokens.length == 4 ? null
-                    : badArgs(line, "sensor", "'sensor <to> <from> <type>'", 4);
+                    : badArgs(line, "sensor", "'sensor <to> <from> <type>'", tokens.length);
             case "end":
                 return tokens.length == 1 ? null
-                    : badArgs(line, "end", "'end'", 1);
+                    : badArgs(line, "end", "'end'", tokens.length);
             case "jump":
                 if(tokens.length == 2 || tokens.length == 5) return null;
                 // 3-4 tokens: reported by emptyJumpCondition, not double-reported here

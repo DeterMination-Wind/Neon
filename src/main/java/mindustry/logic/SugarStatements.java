@@ -18,6 +18,7 @@ import mindustry.logic.LExecutor.NoopI;
 import mindustry.logic.LStatements.JumpStatement;
 import mindustry.ui.Styles;
 import logicsugar.assist.SugarTooltip;
+import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExpressionEditor;
 
 import java.util.ArrayList;
@@ -42,6 +43,8 @@ public final class SugarStatements{
     public static final LCategory listOps = new LCategory("listops", Color.valueOf("4db6ac"), Icon.fileText);
     public static final LCategory heapOps = new LCategory("heapops", Color.valueOf("4db6ac"), Icon.fileText);
     public static final LCategory chainOps = new LCategory("chainops", Color.valueOf("90a4ae"), Icon.fileText);
+    /** Multi-processor concurrency declarations, resident threads, parallel loops and offload functions. */
+    public static final LCategory concurrency = new LCategory("concurrency", Color.valueOf("4fc3f7"), Icon.rightOpen);
 
     private static boolean parsersInstalled;
 
@@ -81,6 +84,18 @@ public final class SugarStatements{
         LAssembler.customParsers.put("matrix", SugarStatements::parseMatrix);
         LAssembler.customParsers.put("arrayinit", SugarStatements::parseArrayInit);
         LAssembler.customParsers.put("span", SugarStatements::parseSpan);
+        LAssembler.customParsers.put("workers", SugarStatements::parseWorkers);
+        LAssembler.customParsers.put("shared", SugarStatements::parseShared);
+        LAssembler.customParsers.put("workerbegin", SugarStatements::parseWorkerBegin);
+        LAssembler.customParsers.put("workerbeginc", tokens -> SugarStatements.parseWorkerBegin(tokens, true));
+        LAssembler.customParsers.put("pforbegin", SugarStatements::parseParallelForBegin);
+        LAssembler.customParsers.put("pforbeginc", tokens -> SugarStatements.parseParallelForBegin(tokens, true));
+        LAssembler.customParsers.put("offloaddef", SugarStatements::parseOffloadDef);
+        LAssembler.customParsers.put("offloaddefc", tokens -> SugarStatements.parseOffloadDef(tokens, true));
+        LAssembler.customParsers.put("asynccall", SugarStatements::parseAsyncCall);
+        LAssembler.customParsers.put("await", SugarStatements::parseAwait);
+        LAssembler.customParsers.put("const", SugarStatements::parseConst);
+        LAssembler.customParsers.put("printfmt", SugarStatements::parsePrintFmt);
 
         // Read-only compatibility for markers produced by the first development version.
         LAssembler.customParsers.put("forend", tokens -> new SugarStatements.BlockEndStatement());
@@ -94,7 +109,13 @@ public final class SugarStatements{
     }
 
     private static String optional(String value){
-        return value.isEmpty() ? "~" : value;
+        if(value == null) return "~";
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? "~" : trimmed;
+    }
+
+    private static String tokenAt(String[] tokens, int index){
+        return index >= 0 && index < tokens.length && tokens[index] != null ? tokens[index] : "";
     }
 
     private static String optionalValue(String value){
@@ -998,6 +1019,200 @@ public final class SugarStatements{
         }
     }
 
+    /** Compile-time constant declaration card: {@code const <name> <value>}.
+     *  Pure metadata (stripped during lowering); referenced identifiers in expressions
+     *  are substituted directly via {@link logicsugar.assist.expr.ConstRegistry}. */
+    public static class ConstStatement extends SugarStatement{
+        public String name = "MAX";
+        public String value = "100";
+
+        @Override
+        public void build(Table table){
+            table.add(text("const.card", "Const")).self(c -> hint(c, "const.name"));
+            field(table, name, v -> name = v).width(90f);
+            table.add(" = ");
+            field(table, value, v -> value = v).width(100f);
+        }
+
+        @Override public String name(){ return cardText("const.card", "Const"); }
+        @Override public String typeName(){ return "Const"; }
+        @Override public String searchTerms(){ return "const constant define macro"; }
+        @Override public LCategory category(){ return LCategory.operation; }
+
+        @Override
+        public void write(StringBuilder out){
+            String n = name == null ? "" : name.trim();
+            String v = value == null ? "" : value.trim();
+            out.append("const ").append(optional(n)).append(' ').append(optional(v));
+        }
+    }
+
+    /** Formatted print card: {@code printfmt "<template>"} with {@code {expr}} interpolations.
+     *  Expands into vanilla {@code print} and expression instructions via {@link #expandToMlog(String)}. */
+    public static class PrintFmtStatement extends SugarStatement{
+        public String template = "value = {x}";
+
+        @Override
+        public void build(Table table){
+            table.add(text("printfmt.card", "PrintFmt")).self(c -> hint(c, "printfmt.template"));
+            TextField input = field(table, template, v -> template = v).growX().minWidth(160f).get();
+            input.setFilter((f, c) -> c != '\n' && c != '\r');
+            input.setMaxLength(0);
+        }
+
+        @Override public String name(){ return cardText("printfmt.card", "PrintFmt"); }
+        @Override public String typeName(){ return "PrintFmt"; }
+        @Override public String searchTerms(){ return "printfmt format print interpolate string"; }
+        @Override public LCategory category(){ return LCategory.io; }
+
+        @Override
+        public void write(StringBuilder out){
+            String raw = template == null ? "" : template;
+            out.append("printfmt \"").append(escapeQuoted(raw)).append('"');
+        }
+
+        /**
+         * Expands a {@code printfmt} template into vanilla mlog lines ({@code print "..."},
+         * compiled expression instructions, and {@code print <val>}).
+         * {@code {{} and {@code }}} escape literal {@code {} and {@code }} characters.
+         */
+        /** Splits a printfmt template into ordered (kind, text) parts where kind is "lit" or "expr". */
+        public static List<String[]> parseTemplateParts(String template){
+            List<String[]> parts = new ArrayList<>();
+            if(template == null || template.isEmpty()) return parts;
+            StringBuilder literal = new StringBuilder();
+            int i = 0, len = template.length();
+            while(i < len){
+                char c = template.charAt(i);
+                if(c == '{'){
+                    if(i + 1 < len && template.charAt(i + 1) == '{'){ literal.append('{'); i += 2; continue; }
+                    if(literal.length() > 0){ parts.add(new String[]{"lit", literal.toString()}); literal.setLength(0); }
+                    int end = findClosingBrace(template, i + 1);
+                    if(end < 0) throw new IllegalArgumentException("Unclosed '{' in printfmt template: " + template);
+                    String exprText = template.substring(i + 1, end).trim();
+                    if(exprText.isEmpty()) throw new IllegalArgumentException("Empty '{}' interpolation in printfmt template: " + template);
+                    parts.add(new String[]{"expr", exprText});
+                    i = end + 1;
+                }else if(c == '}'){
+                    if(i + 1 < len && template.charAt(i + 1) == '}'){ literal.append('}'); i += 2; continue; }
+                    throw new IllegalArgumentException("Unmatched '}' in printfmt template: " + template);
+                }else{
+                    literal.append(c); i++;
+                }
+            }
+            if(literal.length() > 0) parts.add(new String[]{"lit", literal.toString()});
+            return parts;
+        }
+
+        /** Extracts all {expr} interpolation strings from a printfmt template (empty on syntax error). */
+        public static List<String> extractInterpolations(String template){
+            List<String> out = new ArrayList<>();
+            try{
+                for(String[] part : parseTemplateParts(template)){
+                    if("expr".equals(part[0])) out.add(part[1]);
+                }
+            }catch(Exception ignored){}
+            return out;
+        }
+
+        public static List<String> expandToMlog(String template){
+            List<String> out = new ArrayList<>();
+            if(template == null || template.isEmpty()) return out;
+
+            StringBuilder literal = new StringBuilder();
+            int i = 0;
+            int len = template.length();
+            while(i < len){
+                char c = template.charAt(i);
+                if(c == '{'){
+                    if(i + 1 < len && template.charAt(i + 1) == '{'){
+                        literal.append('{');
+                        i += 2;
+                        continue;
+                    }
+                    flushPrintLiteral(out, literal);
+                    int end = findClosingBrace(template, i + 1);
+                    if(end < 0){
+                        throw new IllegalArgumentException("Unclosed '{' in printfmt template: " + template);
+                    }
+                    String exprText = template.substring(i + 1, end).trim();
+                    if(exprText.isEmpty()){
+                        throw new IllegalArgumentException("Empty '{}' interpolation in printfmt template: " + template);
+                    }
+                    emitInterpolatedExpr(out, exprText);
+                    i = end + 1;
+                }else if(c == '}'){
+                    if(i + 1 < len && template.charAt(i + 1) == '}'){
+                        literal.append('}');
+                        i += 2;
+                        continue;
+                    }
+                    throw new IllegalArgumentException("Unmatched '}' in printfmt template: " + template);
+                }else{
+                    literal.append(c);
+                    i++;
+                }
+            }
+            flushPrintLiteral(out, literal);
+            return out;
+        }
+
+        private static void flushPrintLiteral(List<String> out, StringBuilder literal){
+            if(literal.length() == 0) return;
+            StringBuilder escaped = new StringBuilder(literal.length() + 4);
+            for(int i = 0; i < literal.length(); i++){
+                char c = literal.charAt(i);
+                if(c == '\\'){
+                    escaped.append("\\\\");
+                }else if(c == '"'){
+                    escaped.append("\\\"");
+                }else if(c == '\n'){
+                    escaped.append("\\n");
+                }else if(c == '\r'){
+                    // skip CR
+                }else{
+                    escaped.append(c);
+                }
+            }
+            out.add("print \"" + escaped + "\"");
+            literal.setLength(0);
+        }
+
+        private static int findClosingBrace(String s, int from){
+            boolean inString = false;
+            for(int i = from; i < s.length(); i++){
+                char c = s.charAt(i);
+                if(inString){
+                    if(c == '\\'){
+                        i++;
+                    }else if(c == '"'){
+                        inString = false;
+                    }
+                }else if(c == '"'){
+                    inString = true;
+                }else if(c == '}'){
+                    return i;
+                }else if(c == '{'){
+                    throw new IllegalArgumentException("Nested '{' is not allowed inside printfmt interpolation: " + s);
+                }
+            }
+            return -1;
+        }
+
+        private static void emitInterpolatedExpr(List<String> out, String exprText){
+            String dest = "__ls_pfmt_v";
+            List<ExprCompiler.Line> lines = ExprCompiler.compile(dest, exprText);
+            if(lines.size() == 1 && lines.get(0) instanceof ExprCompiler.CopyLine copy){
+                out.add("print " + copy.src);
+                return;
+            }
+            for(ExprCompiler.Line line : lines){
+                out.add(line.toText());
+            }
+            out.add("print " + dest);
+        }
+    }
+
     /**
      * Claims one unit of {@code type} and stores it in {@code variable}.
      * The processor's flag is {@code @thisx * 100000 + @thisy + 1}. A unit already
@@ -1123,6 +1338,190 @@ public final class SugarStatements{
         @Override public String name(){ return cardText("block.end", "}"); }
         @Override public String typeName(){ return "BlockEnd"; }
         @Override public void write(StringBuilder out){ out.append("blockend"); }
+    }
+
+    public static class WorkersStatement extends SugarStatement{
+        public String name = "pool";
+        public String expr = "processor1 + processor2";
+        public String commMem = "";
+
+        @Override
+        public void build(Table table){
+            table.add(text("workers.card", "Workers")).self(c -> hint(c, "workers.name"));
+            field(table, name, value -> name = value).width(70f);
+            table.add(" = ").padLeft(4f);
+            table.add(new ExpressionEditor(expr, text("workers.expr.hint", "processor1 + processor2"), value -> expr = value))
+                .growX().padLeft(4f);
+            table.add(text("workers.comm", "mem")).padLeft(6f).self(c -> hint(c, "workers.comm"));
+            field(table, commMem, value -> commMem = value).width(60f);
+        }
+
+        @Override public String name(){ return cardText("workers.card", "Workers"); }
+        @Override public String typeName(){ return "Workers"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("workers ").append(optional(name == null ? "" : name))
+                .append(" \"").append(escapeQuoted(expr == null ? "" : expr)).append("\" ")
+                .append(optional(commMem == null ? "" : commMem));
+        }
+    }
+
+    public static class SharedStatement extends SugarStatement{
+        public String variable = "sharedVar";
+        public String storage = "";
+        public String slot = "";
+
+        @Override
+        public void build(Table table){
+            table.add(text("shared.card", "Shared")).self(c -> hint(c, "shared.var"));
+            field(table, variable, value -> variable = value).width(80f);
+            table.add(text("shared.mem", "mem")).padLeft(6f).self(c -> hint(c, "shared.mem"));
+            field(table, storage, value -> storage = value).width(65f);
+            table.add(text("shared.slot", "slot")).padLeft(6f).self(c -> hint(c, "shared.slot"));
+            field(table, slot, value -> slot = value).width(48f);
+        }
+
+        @Override public String name(){ return cardText("shared.card", "Shared"); }
+        @Override public String typeName(){ return "Shared"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("shared ").append(optional(variable == null ? "" : variable))
+                .append(' ').append(optional(storage == null ? "" : storage))
+                .append(' ').append(optional(slot == null ? "" : slot));
+        }
+    }
+
+    public static class WorkerBeginStatement extends BeginStatement{
+        public String target = "processor1";
+
+        @Override
+        public void build(Table table){
+            table.add(text("worker.target", "target")).left().self(c -> hint(c, "worker.target"));
+            field(table, target, value -> target = value).width(95f).padLeft(4f);
+            foldControlRow(table);
+        }
+
+        @Override public String name(){ return cardText("worker.card", "Worker"); }
+        @Override public String typeName(){ return "WorkerBegin"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append(collapsed ? "workerbeginc " : "workerbegin ")
+                .append(optional(target == null ? "" : target))
+                .append(' ').append(destIndex);
+        }
+    }
+
+    public static class ParallelForBeginStatement extends BeginStatement{
+        public String variable = "i";
+        public String start = "0";
+        public String end = "64";
+        public String pool = "pool";
+
+        @Override
+        public void build(Table table){
+            fieldsHint(table, text("pfor.var", "var"), "pfor.var", variable, value -> variable = value);
+            fieldsHint(table, text("pfor.start", "from"), "pfor.start", start, value -> start = value);
+            fieldsHint(table, text("pfor.end", "to"), "pfor.end", end, value -> end = value);
+            fieldsHint(table, text("pfor.pool", "pool"), "pfor.pool", pool, value -> pool = value);
+            foldControlRow(table);
+        }
+
+        @Override public String name(){ return cardText("pfor.card", "Parallel For"); }
+        @Override public String typeName(){ return "ParallelForBegin"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append(collapsed ? "pforbeginc " : "pforbegin ")
+                .append(optional(variable == null ? "" : variable)).append(' ')
+                .append(optional(start == null ? "" : start)).append(' ')
+                .append(optional(end == null ? "" : end)).append(' ')
+                .append(optional(pool == null ? "" : pool)).append(' ')
+                .append(destIndex);
+        }
+    }
+
+    public static class OffloadDefStatement extends BeginStatement{
+        public String name = "job";
+        public String params = "x";
+        public boolean returnsValue = true;
+        public String worker = "processor1";
+
+        @Override
+        public void build(Table table){
+            fieldsHint(table, text("offload.name", "name"), "offload.name", name, value -> name = value);
+            fieldsHint(table, text("offload.params", "params"), "offload.params", params, value -> params = value);
+            fieldsHint(table, text("offload.worker", "worker"), "offload.worker", worker, value -> worker = value);
+            table.button(b -> b.label(() -> returnsValue ? text("func.ret.value", "val") : text("func.ret.void", "void")),
+                Styles.logict, () -> returnsValue = !returnsValue).size(54f, 40f).padLeft(4f);
+            foldControlRow(table);
+        }
+
+        @Override public String name(){ return cardText("offload.card", "Offload Func"); }
+        @Override public String typeName(){ return "OffloadDef"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append(collapsed ? "offloaddefc " : "offloaddef ")
+                .append(optional(name == null ? "" : name))
+                .append(" \"").append(escapeQuoted(params == null ? "" : params)).append("\" ")
+                .append(returnsValue ? "value" : "void").append(' ')
+                .append(optional(worker == null ? "" : worker)).append(' ')
+                .append(destIndex);
+        }
+    }
+
+    public static class AsyncCallStatement extends SugarStatement{
+        public String name = "job";
+        public String arguments = "0";
+
+        @Override
+        public void build(Table table){
+            table.add(text("asynccall.name", "func")).self(c -> hint(c, "asynccall.name"));
+            field(table, name, value -> name = value).width(80f);
+            table.add(text("asynccall.args", "args")).padLeft(6f).self(c -> hint(c, "asynccall.args"));
+            field(table, arguments, value -> arguments = value).growX().padLeft(4f);
+        }
+
+        @Override public String name(){ return cardText("asynccall.card", "Async Call"); }
+        @Override public String typeName(){ return "AsyncCall"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("asynccall ").append(optional(name == null ? "" : name))
+                .append(" \"").append(escapeQuoted(arguments == null ? "" : arguments)).append('"');
+        }
+    }
+
+    public static class AwaitStatement extends SugarStatement{
+        public String name = "job";
+        public String result = "res";
+
+        @Override
+        public void build(Table table){
+            table.add(text("await.name", "func")).self(c -> hint(c, "await.name"));
+            field(table, name, value -> name = value).width(80f);
+            table.add(text("await.result", "result")).padLeft(6f).self(c -> hint(c, "await.result"));
+            field(table, result, value -> result = value).width(80f);
+        }
+
+        @Override public String name(){ return cardText("await.card", "Await"); }
+        @Override public String typeName(){ return "Await"; }
+        @Override public LCategory category(){ return concurrency; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("await ").append(optional(name == null ? "" : name))
+                .append(' ').append(optional(result == null ? "" : result));
+        }
     }
 
     public static LStatement parseForBegin(String[] tokens){
@@ -1407,6 +1806,85 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
         return result;
     }
 
+    public static LStatement parseWorkers(String[] tokens){
+        WorkersStatement result = new WorkersStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.expr = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
+        result.commMem = optionalValue(tokenAt(tokens, 3));
+        return result;
+    }
+
+    public static LStatement parseShared(String[] tokens){
+        SharedStatement result = new SharedStatement();
+        result.variable = optionalValue(tokenAt(tokens, 1));
+        result.storage = optionalValue(tokenAt(tokens, 2));
+        result.slot = optionalValue(tokenAt(tokens, 3));
+        return result;
+    }
+
+    public static LStatement parseWorkerBegin(String[] tokens){
+        return parseWorkerBegin(tokens, false);
+    }
+
+    public static LStatement parseWorkerBegin(String[] tokens, boolean collapsed){
+        WorkerBeginStatement result = new WorkerBeginStatement();
+        result.collapsed = collapsed;
+        result.target = optionalValue(tokenAt(tokens, 1));
+        result.destIndex = parseDestIndexLenient(tokenAt(tokens, 2));
+        return result;
+    }
+
+    public static LStatement parseParallelForBegin(String[] tokens){
+        return parseParallelForBegin(tokens, false);
+    }
+
+    public static LStatement parseParallelForBegin(String[] tokens, boolean collapsed){
+        ParallelForBeginStatement result = new ParallelForBeginStatement();
+        result.collapsed = collapsed;
+        result.variable = optionalValue(tokenAt(tokens, 1));
+        result.start = optionalValue(tokenAt(tokens, 2));
+        result.end = optionalValue(tokenAt(tokens, 3));
+        result.pool = optionalValue(tokenAt(tokens, 4));
+        result.destIndex = parseDestIndexLenient(tokenAt(tokens, 5));
+        return result;
+    }
+
+    public static LStatement parseOffloadDef(String[] tokens){
+        return parseOffloadDef(tokens, false);
+    }
+
+    public static LStatement parseOffloadDef(String[] tokens, boolean collapsed){
+        OffloadDefStatement result = new OffloadDefStatement();
+        result.collapsed = collapsed;
+        result.name = optionalValue(tokenAt(tokens, 1));
+        String rawParams = tokenAt(tokens, 2);
+        result.params = rawParams.startsWith("\"") ? unescapeQuoted(stripQuotes(rawParams)) : optionalValue(rawParams);
+        String retTok = tokenAt(tokens, 3);
+        result.returnsValue = !"void".equalsIgnoreCase(retTok) && !"none".equalsIgnoreCase(retTok) && !"~".equals(retTok);
+        result.worker = optionalValue(tokenAt(tokens, 4));
+        result.destIndex = parseDestIndexLenient(tokenAt(tokens, 5));
+        return result;
+    }
+
+    public static LStatement parseAsyncCall(String[] tokens){
+        AsyncCallStatement result = new AsyncCallStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.arguments = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
+        return result;
+    }
+
+    public static LStatement parseAwait(String[] tokens){
+        AwaitStatement result = new AwaitStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.result = optionalValue(tokenAt(tokens, 2));
+        return result;
+    }
+
+    private static int parseDestIndexLenient(String token){
+        if(token == null || token.isEmpty()) return -1;
+        try{ return Integer.parseInt(token); }catch(NumberFormatException e){ return -1; }
+    }
+
     public static LStatement parseArray(String[] tokens){
         ArrayStatement result = new ArrayStatement();
         result.array = optionalValue(tokens[1]);
@@ -1435,6 +1913,19 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
             // 因此正常存档的往返始终精确。
             result.values[i] = 2 + i < tokens.length ? optionalValue(tokens[2 + i]) : "";
         }
+        return result;
+    }
+
+    public static LStatement parseConst(String[] tokens){
+        ConstStatement result = new ConstStatement();
+        result.name = tokens.length > 1 ? optionalValue(tokens[1]) : "";
+        result.value = tokens.length > 2 ? optionalValue(tokens[2]) : "";
+        return result;
+    }
+
+    public static LStatement parsePrintFmt(String[] tokens){
+        PrintFmtStatement result = new PrintFmtStatement();
+        result.template = tokens.length > 1 ? unescapeQuoted(stripQuotes(tokens[1])) : "";
         return result;
     }
 

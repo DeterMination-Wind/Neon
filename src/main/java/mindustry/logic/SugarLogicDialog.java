@@ -14,6 +14,7 @@ import arc.scene.ui.Dialog;
 import arc.scene.ui.Label;
 import arc.scene.ui.TextButton;
 import arc.scene.ui.TextButton.TextButtonStyle;
+import arc.scene.ui.TextField;
 import arc.scene.ui.layout.Scl;
 import arc.scene.ui.layout.Table;
 import arc.struct.Seq;
@@ -38,19 +39,34 @@ import logicsugar.assist.EditHistory;
 import logicsugar.assist.InstructionBudget;
 import logicsugar.assist.SelectionClipboardUi;
 import logicsugar.assist.SugarTooltip;
+import logicsugar.assist.tutorial.FirstAddHintBar;
+import logicsugar.assist.tutorial.QuickRefDrawer;
+import logicsugar.assist.tutorial.TutorialCatalog;
+import logicsugar.assist.tutorial.TutorialHints;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
+import logicsugar.assist.ProgramDiagnostics;
+import logicsugar.assist.ProgramOutline;
+import logicsugar.assist.SymbolRefactor;
 import logicsugar.assist.VarClipboard;
 import logicsugar.assist.expr.ExprCompiler;
+import logicsugar.assist.expr.ExprHook;
 import logicsugar.assist.expr.ExprStatement;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
 public class SugarLogicDialog extends LogicDialog{
     private static final String compiledCopyName = "logicsugar-copy-compiled";
     private static final String originalViewName = "logicsugar-view-original";
+    private static final String unreadableCopyName = "logicsugar-copy-unreadable";
+    private static final String ideDiagnosticsName = "logicsugar-ide-diagnostics";
+    private static final String ideRenameName = "logicsugar-ide-rename";
+    private static final String ideOutlineName = "logicsugar-ide-outline";
     private static final Field consumerField = field(LogicDialog.class, "consumer");
     /** LogicDialog.privileged is package-private and lives in the MindustryX mod class loader at
      *  runtime, so it must be read reflectively (cross-loader package access throws
@@ -88,6 +104,8 @@ public class SugarLogicDialog extends LogicDialog{
     private String openedCode = "";
     /** The sugar (or compiled fallback) the canvas was loaded with. */
     private String editable = "";
+    /** True when the processor held unparseable code and the editor fell back to an empty canvas. */
+    private boolean openedUnreadable;
     /** Embedded plus local library snapshot for this editing session. */
     private SugarCompiler.EffectiveLibrary effectiveLibrary = SugarCompiler.effectiveLibrary("", null, "");
     /** Content hash of the library file when the dialog opened; used to refresh the stale
@@ -115,6 +133,9 @@ public class SugarLogicDialog extends LogicDialog{
     /** The over-budget confirm is modal; this keeps a repeated close attempt from stacking copies. */
     private boolean overBudgetConfirmOpen;
     private InstructionBudget.Snapshot lastBudget;
+    private String lastBudgetSugar;
+    private SugarCompiler.FuncMode lastBudgetMode;
+    private String lastBudgetLibText;
     private final EditHistory history = new EditHistory();
     private String lastHistorySnap = "";
     private float historyTimer;
@@ -140,6 +161,7 @@ public class SugarLogicDialog extends LogicDialog{
 
     public SugarLogicDialog(){
         super();
+        hidden(FirstAddHintBar::dismiss);
         clearChildren();
         canvas = new SugarCanvas();
         if(canvas instanceof SugarCanvas sugarCanvas){
@@ -184,6 +206,7 @@ public class SugarLogicDialog extends LogicDialog{
                 installCompiledCopy();
                 installOriginalView();
                 installInspectionCopy();
+                installIdeTools();
             }
             selectionClipboard.tick(canvas, this);
             budgetTimer += Time.delta;
@@ -235,7 +258,11 @@ public class SugarLogicDialog extends LogicDialog{
 
         if(Core.input.keyTap(KeyCode.z)){
             heldEditorShortcut = KeyCode.z;
-            performUndo();
+            if(Core.input.shift()){
+                performRedo();
+            }else{
+                performUndo();
+            }
         }else if(Core.input.keyTap(KeyCode.y)){
             heldEditorShortcut = KeyCode.y;
             performRedo();
@@ -585,6 +612,7 @@ public class SugarLogicDialog extends LogicDialog{
             // window, and the instance can be re-validated (still shown / still front) on retry.
             pendingExportDialog = SelectionClipboardUi.exportDialog();
             installCompiledCopy();
+            installIdeTools();
         }));
     }
 
@@ -678,6 +706,190 @@ public class SugarLogicDialog extends LogicDialog{
             installMenuButton(cachedCopyMenu, VarClipboard.copyBufferButtonName, "@logicsugar.copybuffer",
                 Icon.copy, () -> copyInspection(VarClipboard::bufferToText));
         }
+        if(openedUnreadable && openedCode != null && !openedCode.isEmpty()
+            && cachedCopyMenu.find(unreadableCopyName) == null){
+            installMenuButton(cachedCopyMenu, unreadableCopyName, "@logicsugar.copy.unreadable",
+                Icon.copy, () -> {
+                    Core.app.setClipboardText(openedCode);
+                    if(cachedCopyDialog != null) cachedCopyDialog.hide();
+                    Vars.ui.showInfoFade("@logicsugar.copied");
+                });
+        }
+    }
+
+    /** Mounts IDE assist tools (Diagnostics, Rename Symbol, Outline) into the edit menu. */
+    private void installIdeTools(){
+        if(cachedCopyMenu == null || cachedCopyDialog == null) return;
+        Dialog dialog = cachedCopyDialog;
+        if(cachedCopyMenu.find(ideDiagnosticsName) == null){
+            installMenuButton(cachedCopyMenu, ideDiagnosticsName,
+                Core.bundle.get("logicsugar.menu.diagnostics", "Diagnostics"),
+                Icon.warning, () -> {
+                    dialog.hide();
+                    showDiagnosticsDialog();
+                });
+        }
+        if(cachedCopyMenu.find(ideRenameName) == null){
+            installMenuButton(cachedCopyMenu, ideRenameName,
+                Core.bundle.get("logicsugar.menu.rename", "Rename Symbol"),
+                Icon.edit, () -> {
+                    dialog.hide();
+                    showRenameDialog();
+                });
+        }
+        if(cachedCopyMenu.find(ideOutlineName) == null){
+            installMenuButton(cachedCopyMenu, ideOutlineName,
+                Core.bundle.get("logicsugar.menu.outline", "Outline"),
+                Icon.list, () -> {
+                    dialog.hide();
+                    showOutlineDialog();
+                });
+        }
+    }
+
+    private void showDiagnosticsDialog(){
+        List<ProgramDiagnostics.Diagnostic> findings = ProgramDiagnostics.analyze(readonlyCanvasText());
+        BaseDialog dialog = new BaseDialog(Core.bundle.get("logicsugar.menu.diagnostics", "Diagnostics"));
+        float panelWidth = Math.min(680f, Core.graphics.getWidth() / 1.15f / Scl.scl(1f));
+        if(findings.isEmpty()){
+            dialog.cont.add(Core.bundle.get("logicsugar.diagnostics.empty", "No issues found."))
+                .color(Color.lightGray).pad(16f);
+        }else{
+            dialog.cont.pane(list -> {
+                list.top().left();
+                for(ProgramDiagnostics.Diagnostic diag : findings){
+                    Color sevColor = switch(diag.severity()){
+                        case ERROR -> Pal.remove;
+                        case WARNING -> Pal.accent;
+                        case INFO -> Color.lightGray;
+                    };
+                    String text = "[" + diag.severity().name() + "] #" + diag.statementIndex()
+                        + " (" + diag.code() + "): " + diag.message();
+                    TextButton row = list.button(text, Styles.flatt, () -> {
+                        dialog.hide();
+                        scrollToStatement(diag.statementIndex());
+                    }).width(panelWidth - 24f).minHeight(48f).left().padBottom(4f).get();
+                    row.getLabel().setAlignment(Align.left);
+                    row.getLabel().setWrap(true);
+                    row.getLabel().setColor(sevColor);
+                    row.getLabelCell().growX().padLeft(8f).padRight(8f);
+                    list.row();
+                }
+            }).width(panelWidth).maxHeight(Core.graphics.getHeight() * 0.7f / Scl.scl(1f));
+        }
+        dialog.addCloseButton();
+        dialog.show();
+    }
+
+    private void showRenameDialog(){
+        BaseDialog dialog = new BaseDialog(Core.bundle.get("logicsugar.menu.rename", "Rename Symbol"));
+        float fieldWidth = Math.min(360f, Core.graphics.getWidth() / 1.5f / Scl.scl(1f));
+        TextField[] fromHolder = new TextField[1];
+        TextField[] toHolder = new TextField[1];
+        Label[] statusHolder = new Label[1];
+
+        dialog.cont.table(form -> {
+            form.left();
+            form.add(Core.bundle.get("logicsugar.rename.from", "From:")).padRight(8f).left();
+            fromHolder[0] = form.field("", text -> {}).width(fieldWidth).get();
+            form.row();
+            form.add(Core.bundle.get("logicsugar.rename.to", "To:")).padRight(8f).padTop(8f).left();
+            toHolder[0] = form.field("", text -> {}).width(fieldWidth).padTop(8f).get();
+            form.row();
+            statusHolder[0] = form.add("").colspan(2).color(Pal.remove).padTop(8f).width(fieldWidth + 80f).wrap().get();
+        }).pad(12f);
+
+        dialog.buttons.defaults().size(180f, 54f).pad(4f);
+        dialog.buttons.button("@cancel", Icon.cancel, dialog::hide);
+        dialog.buttons.button(Core.bundle.get("logicsugar.rename.apply", "Rename"), Icon.edit, () -> {
+            String from = fromHolder[0].getText().trim();
+            String to = toHolder[0].getText().trim();
+            String current = readonlyCanvasText();
+            SymbolRefactor.RenameResult res = SymbolRefactor.renameSymbol(current, from, to);
+            if(res.error() != null){
+                statusHolder[0].setText(res.error());
+                return;
+            }
+            if(res.replacements() == 0){
+                dialog.hide();
+                Vars.ui.showInfoFade(Core.bundle.get("logicsugar.rename.none",
+                    "No matching symbol occurrences found."));
+                return;
+            }
+            history.record(current);
+            canvas.load(res.updatedSource());
+            recordCanvasHistory();
+            dialog.hide();
+            String msg = Core.bundle.has("logicsugar.rename.done")
+                ? Core.bundle.format("logicsugar.rename.done", res.replacements())
+                : "Renamed " + res.replacements() + " occurrence(s).";
+            Vars.ui.showInfoFade(msg);
+        });
+        dialog.show();
+    }
+
+    private void showOutlineDialog(){
+        List<ProgramOutline.OutlineEntry> entries = ProgramOutline.extract(readonlyCanvasText());
+        BaseDialog dialog = new BaseDialog(Core.bundle.get("logicsugar.menu.outline", "Outline"));
+        float panelWidth = Math.min(620f, Core.graphics.getWidth() / 1.15f / Scl.scl(1f));
+        if(entries.isEmpty()){
+            dialog.cont.add(Core.bundle.get("logicsugar.outline.empty", "No outline entries found."))
+                .color(Color.lightGray).pad(16f);
+        }else{
+            dialog.cont.pane(list -> {
+                list.top().left();
+                for(ProgramOutline.OutlineEntry entry : entries){
+                    Color kindColor = switch(entry.kind()){
+                        case FUNC -> Pal.accent;
+                        case DATA -> Pal.logicOperations;
+                        case SECTION -> Color.lightGray;
+                    };
+                    String detail = entry.detail() == null || entry.detail().isEmpty() ? "" : "  " + entry.detail();
+                    String text = "[" + entry.kind().name() + "] #" + entry.statementIndex()
+                        + "  " + entry.label() + detail;
+                    TextButton row = list.button(text, Styles.flatt, () -> {
+                        dialog.hide();
+                        scrollToStatement(entry.statementIndex());
+                    }).width(panelWidth - 24f).minHeight(44f).left().padBottom(4f).get();
+                    row.getLabel().setAlignment(Align.left);
+                    row.getLabel().setWrap(true);
+                    row.getLabel().setColor(kindColor);
+                    row.getLabelCell().growX().padLeft(8f).padRight(8f);
+                    list.row();
+                }
+            }).width(panelWidth).maxHeight(Core.graphics.getHeight() * 0.7f / Scl.scl(1f));
+        }
+        dialog.addCloseButton();
+        dialog.show();
+    }
+
+    /** Scrolls the canvas viewport to bring the target unfolded statement index into view. */
+    private void scrollToStatement(int unfoldedStatementIndex){
+        if(canvas == null || canvas.statements == null || canvas.pane == null) return;
+        Seq<Element> children = canvas.statements.getChildren();
+        if(children.isEmpty()) return;
+        int childIdx = 0;
+        int unfoldedCursor = 0;
+        for(int i = 0; i < children.size; i++){
+            int span = 1;
+            Element el = children.get(i);
+            if(el instanceof LCanvas.StatementElem se && se.st instanceof ExprStatement exprSt){
+                try{
+                    List<ExprCompiler.Line> compiled = ExprCompiler.compile(exprSt.dest, exprSt.expr, ExprStatement.functionChecker());
+                    if(compiled != null && compiled.size() > 1 && !ExprHook.keepsCard(compiled)) span = compiled.size();
+                }catch(Exception ignored){}
+            }
+            if(unfoldedStatementIndex < unfoldedCursor + span){
+                childIdx = i;
+                break;
+            }
+            unfoldedCursor += span;
+            childIdx = i;
+        }
+        int clamped = Math.max(0, Math.min(childIdx, children.size - 1));
+        Element target = children.get(clamped);
+        canvas.pane.scrollTo(target.getX(Align.left), target.getY(Align.bottom), target.getWidth(), target.getHeight(), false, true);
+        canvas.pane.updateVisualScroll();
     }
 
     /** Reads the live processor at click time (the session may have been re-shown in between),
@@ -821,98 +1033,175 @@ public class SugarLogicDialog extends LogicDialog{
         }catch(ReflectiveOperationException exception){
             throw new RuntimeException(exception);
         }
-        dialog.cont.table(table -> {
-            String[] searchText = {""};
-            Prov[] matched = {null};
-            Runnable[] rebuild = {() -> {}};
+        boolean wideScreen = !Vars.mobile && Core.graphics.getWidth() >= Scl.scl(860f);
+        boolean[] guideMode = {false};
+        Table[] sideSlotRef = {null};
+        arc.scene.ui.layout.Cell<Table>[] sideCellRef = new arc.scene.ui.layout.Cell[]{null};
+        Runnable closeSide = () -> {
+            if(sideSlotRef[0] != null){
+                sideSlotRef[0].clear();
+                sideSlotRef[0].visible = false;
+            }
+            if(sideCellRef[0] != null){
+                sideCellRef[0].width(0f).padLeft(0f);
+            }
+            dialog.cont.invalidateHierarchy();
+        };
 
-            table.background(Tex.button);
+        dialog.cont.table(root -> {
+            root.table(table -> {
+                String[] searchText = {""};
+                Prov[] matched = {null};
+                Runnable[] rebuild = {() -> {}};
 
-            table.table(s -> {
-                s.image(Icon.zoom).padRight(8);
-                var search = s.field(null, text -> {
-                    searchText[0] = text;
-                    rebuild[0].run();
-                }).growX().get();
-                search.setMessageText("@players.search");
+                table.background(Tex.button);
 
-                if(!Vars.mobile){
-                    Core.app.post(search::requestKeyboard);
+                table.table(s -> {
+                    s.image(Icon.zoom).padRight(8);
+                    var search = s.field(null, text -> {
+                        searchText[0] = text;
+                        rebuild[0].run();
+                    }).growX().get();
+                    search.setMessageText("@players.search");
 
-                    search.keyDown(KeyCode.enter, () -> {
-                        if(!searchText[0].isEmpty() && matched[0] != null){
-                            canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, (LStatement)matched[0].get());
-                            dialog.hide();
-                        }
-                    });
-                }
-            }).growX().padBottom(4).row();
+                    // Quick-reference mode toggle: works on both mobile and desktop without guessing long-press.
+                    s.button(Icon.infoSmall, Styles.clearNoneTogglei, () -> {
+                        guideMode[0] = !guideMode[0];
+                        if(!guideMode[0]) closeSide.run();
+                    }).checked(b -> guideMode[0]).size(38f).padLeft(4f)
+                        .self(c -> SugarTooltip.hint(c, "logicsugar.tutorial.mode.tip"));
 
-            table.pane(t -> {
-                rebuild[0] = () -> {
-                    t.clear();
+                    // Full quick-reference catalog index button.
+                    s.button(Icon.bookSmall, Styles.flati, QuickRefDrawer::showIndexDialog)
+                        .size(38f).padLeft(2f)
+                        .self(c -> SugarTooltip.hint(c, "logicsugar.tutorial.openIndex"));
 
-                    var text = searchText[0].toLowerCase();
+                    if(!Vars.mobile){
+                        Core.app.post(search::requestKeyboard);
 
-                    matched[0] = null;
-
-                    for(Prov<LStatement> prov : LogicIO.allStatements){
-                        LStatement example = prov.get();
-                        String displayName = statementDisplayName(example);
-                        // Cards that cover several features (data-operation cards) contribute their
-                        // own keywords, so searching a specific operation still finds the family card.
-                        String searchTerms = example instanceof SugarStatements.SugarStatement sugar
-                            ? sugar.searchTerms() : null;
-                        if(example instanceof LStatements.InvalidStatement || example.hidden() || (example.privileged() && !priv) || (example.nonPrivileged() && priv) ||
-                            (!text.isEmpty() && !displayName.toLowerCase(Locale.ROOT).contains(text)
-                                && !example.name().toLowerCase(Locale.ROOT).contains(text)
-                                && !example.typeName().toLowerCase(Locale.ROOT).contains(text)
-                                && (searchTerms == null || !searchTerms.toLowerCase(Locale.ROOT).contains(text))) ||
-                            (!priv && !Vars.state.rules.logicUnitControl && example.category() == LCategory.unit)) continue;
-
-                        if(matched[0] == null){
-                            matched[0] = prov;
-                        }
-
-                        LCategory category = example.category();
-                        Table cat = t.find(category.name);
-                        if(cat == null){
-                            t.table(s -> {
-                                if(category.icon != null){
-                                    s.image(category.icon, Pal.darkishGray).left().size(15f).padRight(10f);
-                                }
-                                s.add(category.localized()).color(Pal.darkishGray).left()
-                                    .self(c -> SugarTooltip.attach(c, category.description()));
-                                s.image(Tex.whiteui, Pal.darkishGray).left().height(5f).growX().padLeft(10f);
-                            }).growX().pad(5f).padTop(10f);
-
-                            t.row();
-
-                            cat = t.table(c -> {
-                                c.top().left();
-                            }).name(category.name).top().left().growX().fillY().get();
-                            t.row();
-                        }
-
-                        TextButtonStyle style = new TextButtonStyle(Styles.flatt);
-                        style.fontColor = category.color;
-                        style.font = Fonts.outline;
-
-                        cat.button(displayName, style, () -> {
-                            canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, prov.get());
-                            dialog.hide();
-                        }).size(130f, 50f).self(c -> {
-                            configurePaletteButton(c.get());
-                            // LogicSugar statements use dedicated hint keys; vanilla ones keep the game's own lookup
-                            SugarTooltip.hint(c, paletteHintKey(example));
-                        }).top().left();
-
-                        if(cat.getChildren().size % 3 == 0) cat.row();
+                        search.keyDown(KeyCode.enter, () -> {
+                            if(!searchText[0].isEmpty() && matched[0] != null){
+                                canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, (LStatement)matched[0].get());
+                                dialog.hide();
+                            }
+                        });
                     }
-                };
+                }).growX().padBottom(4).row();
 
-                rebuild[0].run();
-            }).grow();
+                table.pane(t -> {
+                    rebuild[0] = () -> {
+                        t.clear();
+
+                        var text = searchText[0].toLowerCase();
+
+                        matched[0] = null;
+
+                        for(Prov<LStatement> prov : LogicIO.allStatements){
+                            LStatement example = prov.get();
+                            String displayName = statementDisplayName(example);
+                            // Cards that cover several features (data-operation cards) contribute their
+                            // own keywords, so searching a specific operation still finds the family card.
+                            String searchTerms = example instanceof SugarStatements.SugarStatement sugar
+                                ? sugar.searchTerms() : null;
+                            if(example instanceof LStatements.InvalidStatement || example.hidden() || (example.privileged() && !priv) || (example.nonPrivileged() && priv) ||
+                                (!text.isEmpty() && !displayName.toLowerCase(Locale.ROOT).contains(text)
+                                    && !example.name().toLowerCase(Locale.ROOT).contains(text)
+                                    && !example.typeName().toLowerCase(Locale.ROOT).contains(text)
+                                    && (searchTerms == null || !searchTerms.toLowerCase(Locale.ROOT).contains(text))) ||
+                                (!priv && !Vars.state.rules.logicUnitControl && example.category() == LCategory.unit)) continue;
+
+                            if(matched[0] == null){
+                                matched[0] = prov;
+                            }
+
+                            LCategory category = example.category();
+                            Table cat = t.find(category.name);
+                            if(cat == null){
+                                t.table(s -> {
+                                    if(category.icon != null){
+                                        s.image(category.icon, Pal.darkishGray).left().size(15f).padRight(10f);
+                                    }
+                                    s.add(category.localized()).color(Pal.darkishGray).left()
+                                        .self(c -> SugarTooltip.attach(c, category.description()));
+                                    s.image(Tex.whiteui, Pal.darkishGray).left().height(5f).growX().padLeft(10f);
+                                }).growX().pad(5f).padTop(10f);
+
+                                t.row();
+
+                                cat = t.table(c -> {
+                                    c.top().left();
+                                }).name(category.name).top().left().growX().fillY().get();
+                                t.row();
+                            }
+
+                            TextButtonStyle style = new TextButtonStyle(Styles.flatt);
+                            style.fontColor = category.color;
+                            style.font = Fonts.outline;
+
+                            TutorialCatalog.GuideEntry guide = TutorialCatalog.resolve(example);
+                            Runnable insertAction = () -> {
+                                canvas.addAt(position == -1 ? canvas.statements.getChildren().size : position, prov.get());
+                                dialog.hide();
+                            };
+                            Runnable openGuide = guide == null ? null : () -> {
+                                if(wideScreen && sideSlotRef[0] != null){
+                                    float panelW = Math.min(360f, Math.max(280f, Core.graphics.getWidth() * 0.30f / Scl.scl(1f)));
+                                    sideSlotRef[0].clear();
+                                    sideSlotRef[0].add(QuickRefDrawer.buildEmbeddedPanel(guide, insertAction, closeSide, panelW)).grow();
+                                    sideSlotRef[0].visible = true;
+                                    if(sideCellRef[0] != null){
+                                        sideCellRef[0].width(panelW).padLeft(8f);
+                                    }
+                                    dialog.cont.invalidateHierarchy();
+                                }else{
+                                    QuickRefDrawer.showDialog(guide, insertAction);
+                                }
+                            };
+
+                            cat.button(displayName, style, () -> {
+                                if(guideMode[0] && openGuide != null){
+                                    openGuide.run();
+                                }else{
+                                    insertAction.run();
+                                }
+                            }).size(130f, 50f).self(c -> {
+                                configurePaletteButton(c.get());
+                                // LogicSugar statements use dedicated hint keys; vanilla ones keep the game's own lookup
+                                String hintKey = paletteHintKey(example);
+                                if(hintKey != null && guide != null && !Vars.mobile){
+                                    String base = Core.bundle.get(hintKey);
+                                    String suffix = Core.bundle.get("logicsugar.tutorial.rightClickHint", "[lightgray]Right-click for quick guide[]");
+                                    SugarTooltip.attach(c, base + "\n" + suffix);
+                                }else{
+                                    SugarTooltip.hint(c, hintKey);
+                                }
+                                if(openGuide != null && !Vars.mobile){
+                                    c.get().addListener(new InputListener(){
+                                        @Override
+                                        public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
+                                            if(button == KeyCode.mouseRight){
+                                                openGuide.run();
+                                                return true;
+                                            }
+                                            return false;
+                                        }
+                                    });
+                                }
+                            }).top().left();
+
+                            if(cat.getChildren().size % 3 == 0) cat.row();
+                        }
+                    };
+
+                    rebuild[0].run();
+                }).grow();
+            }).fill().growY();
+
+            if(wideScreen){
+                sideSlotRef[0] = new Table();
+                sideSlotRef[0].visible = false;
+                sideCellRef[0] = root.add(sideSlotRef[0]).width(0f).growY().top();
+            }
         }).fill().maxHeight(Core.graphics.getHeight() * 0.8f);
         dialog.addCloseButton();
         dialog.show();
@@ -966,7 +1255,8 @@ public class SugarLogicDialog extends LogicDialog{
      * {@code lst.set}.</p>
      */
     static String paletteHintKey(LStatement example){
-        boolean modOwned = example instanceof SugarStatements.SugarStatement;
+        boolean modOwned = example instanceof SugarStatements.SugarStatement
+            || example instanceof ExprStatement;
         Object statementKey = modOwned ? null : optionalStatementString(example, "statementKey");
         return paletteHintKey(example.typeName(),
             statementKey instanceof String ? (String)statementKey : null, example.name(), modOwned);
@@ -995,17 +1285,30 @@ public class SugarLogicDialog extends LogicDialog{
 
     @Override
     public void show(String code, LExecutor executor, boolean privileged, Cons<String> modified){
+        TutorialHints.resetSessionGuards();
         this.executor = executor;
         // Function-library sessions (executor == null) parse with the raised library limit,
         // including the vanilla LCanvas.load inside super.show below.
-        if(canvas instanceof SugarCanvas sugarCanvas) sugarCanvas.librarySession = executor == null;
+        if(canvas instanceof SugarCanvas sugarCanvas){
+            sugarCanvas.librarySession = executor == null;
+            sugarCanvas.activeExecutor = executor;
+        }
         this.editingPrivileged = privileged;
         discardButton.visible = executor == null;
         this.openedCode = code;
+        if(executor != null && SugarMultiThread.isManagedWorkerCode(code)){
+            String info = SugarMultiThread.managedWorkerInfo(code);
+            Core.app.post(() -> Vars.ui.showInfoFade(
+                Core.bundle.format("logicsugar.worker.managedNotice", info == null ? "" : info)));
+        }
+        this.openedUnreadable = false;
         this.originalCode = null;
         this.recoveredSugar = null;
         this.showingOriginal = false;
         this.lastBudget = null;
+        this.lastBudgetSugar = null;
+        this.lastBudgetMode = null;
+        this.lastBudgetLibText = null;
         this.budgetToastShown = false;
         this.budgetTimer = 24f;
         this.overBudgetConfirmOpen = false;
@@ -1046,7 +1349,19 @@ public class SugarLogicDialog extends LogicDialog{
             showCompileError(new IllegalArgumentException("Cannot open the logic editor: " + decision.failure), false);
             return;
         }
-        if(decision.fallback){
+        if(decision.unreadable){
+            final String reason = decision.failure;
+            if(fromDraft) drafts.remove(key);
+            editable = decision.source;
+            openedUnreadable = true;
+            originalCode = null;
+            recoveredSugar = null;
+            showingOriginal = false;
+            clearOriginalViewCache();
+            announceMode = null;
+            Log.warn("[LogicSugar] processor code could not be parsed, opening an empty editor: @", reason);
+            Core.app.post(() -> Vars.ui.showInfoFade(Core.bundle.format("logicsugar.open.unreadable", reason)));
+        }else if(decision.fallback){
             final String reason = decision.failure;
             if(fromDraft) drafts.remove(key);
             editable = decision.source;
@@ -1083,7 +1398,7 @@ public class SugarLogicDialog extends LogicDialog{
         }
         // Stale-close protection: an untouched canvas must not clobber a save that happened
         // while the dialog was open; an edited canvas always submits (last writer wins).
-        if(executor != null && !SugarCompiler.shouldSubmit(sugar, editable, openedCode, currentCode(executor))){
+        if(executor != null && !SugarCompiler.shouldSubmit(sugar, editable, openedCode, currentCode(executor), openedUnreadable)){
             return;
         }
         if(executor != null){
@@ -1096,9 +1411,10 @@ public class SugarLogicDialog extends LogicDialog{
             }
         }
         try{
-            String compiled = SugarCompiler.compile(sugar, SugarCompiler.currentMode(), effectiveLibrary.index,
+            SugarMultiThread.CompileBundle bundle = SugarCompiler.compileBundle(sugar, SugarCompiler.currentMode(), effectiveLibrary.index,
                 effectiveLibrary.text, SugarCompiler.currentStrategy(), SugarCompiler.currentAssertEmit(), editingPrivileged,
                 executor == null);
+            String compiled = bundle.masterCode;
             if(executor != null && executor.build != null && !executor.build.isValid()){
                 drafts.remove(key);
                 return;
@@ -1107,7 +1423,20 @@ public class SugarLogicDialog extends LogicDialog{
                 compiled = enforceStorageLimit(compiled, executor);
             }
             drafts.remove(key);
-            modified.get(compiled);
+            final String finalCompiled = compiled;
+            if(executor != null && executor.build != null && bundle.hasWorkers()){
+                java.util.List<String> deployWarnings = SugarMultiThread.deployWorkers(executor.build, bundle, () -> modified.get(finalCompiled));
+                if(!deployWarnings.isEmpty()){
+                    String msg = String.join("\n", deployWarnings);
+                    Core.app.post(() -> Vars.ui.showInfoFade(msg));
+                }else{
+                    int count = bundle.workerCodes.size();
+                    Core.app.post(() -> Vars.ui.showInfoFade(
+                        Core.bundle.format("logicsugar.worker.deployed", count)));
+                }
+            }else{
+                modified.get(finalCompiled);
+            }
         }catch(IllegalArgumentException exception){
             if(closing && key != null) drafts.put(key, sugar);
             if(closing && executor == null && passThroughSugarOnError){
@@ -1303,7 +1632,15 @@ public class SugarLogicDialog extends LogicDialog{
             budgetLabel.setColor(libraryOver ? Pal.remove : Color.lightGray);
             return;
         }
-        lastBudget = InstructionBudget.of(sugar, SugarCompiler.currentMode(),
+        SugarCompiler.FuncMode currentMode = SugarCompiler.currentMode();
+        if(lastBudget != null && sugar.equals(lastBudgetSugar) && currentMode == lastBudgetMode
+            && java.util.Objects.equals(effectiveLibrary.text, lastBudgetLibText)){
+            return;
+        }
+        lastBudgetSugar = sugar;
+        lastBudgetMode = currentMode;
+        lastBudgetLibText = effectiveLibrary.text;
+        lastBudget = InstructionBudget.of(sugar, currentMode,
             effectiveLibrary.index, effectiveLibrary.text);
         int storage = compressedSize(lastBudget);
         updateBudgetLabel(storage);
@@ -1345,7 +1682,11 @@ public class SugarLogicDialog extends LogicDialog{
         if(executor == null || !(executor.build instanceof LogicBlock.LogicBuild)) return -1;
         try{
             LogicBlock.LogicBuild build = (LogicBlock.LogicBuild)executor.build;
-            return LogicBlock.compress(snapshot.compiled, build.relativeConnections()).length;
+            Seq<LogicBlock.LogicLink> links = build.relativeConnections();
+            int raw = LogicBlock.compress(snapshot.compiled, links).length;
+            if(raw <= maxCompressedBytes) return raw;
+            // Match enforceStorageLimit(): strip redundant comment markers before judging storage overflow.
+            return LogicBlock.compress(SugarCompiler.stripMarkers(snapshot.compiled), links).length;
         }catch(Throwable ignored){
             return -1;
         }

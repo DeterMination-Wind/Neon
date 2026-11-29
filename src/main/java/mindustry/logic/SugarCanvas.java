@@ -35,7 +35,11 @@ import mindustry.logic.SugarStatements.IfBeginStatement;
 import mindustry.logic.SugarStatements.SwitchBeginStatement;
 import logicsugar.assist.BoxSelect;
 import logicsugar.assist.JumpLineColor;
+import logicsugar.assist.tutorial.QuickRefDrawer;
+import logicsugar.assist.tutorial.TutorialCatalog;
+import logicsugar.assist.tutorial.TutorialHints;
 import logicsugar.assist.EscapePreview;
+import logicsugar.assist.autocomplete.AutocompleteController;
 import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprHook;
 import logicsugar.assist.expr.ExprStatement;
@@ -70,6 +74,10 @@ public class SugarCanvas extends LCanvas{
     private static final Field addressLabelField = optionalField(LCanvas.StatementElem.class, "addressLabel");
     private static final Field needsLayoutField = optionalField(WidgetGroup.class, "needsLayout");
     private final EscapePreview escapePreview = new EscapePreview();
+    private final AutocompleteController autocomplete = new AutocompleteController();
+    private final arc.math.Mat savedTrans = new arc.math.Mat();
+    /** Active processor executor for symbol autocomplete (null in library sessions). */
+    public LExecutor activeExecutor;
 
     public Runnable afterMutate;
     /** 为 true 时 {@link #add}/{@link #addAt} 不通知历史（{@link #load} 期间）。 */
@@ -87,6 +95,7 @@ public class SugarCanvas extends LCanvas{
             if(isDragging()) structure.expandAll();
             structure.refresh();
             escapePreview.update(this);
+            autocomplete.update(this);
         });
     }
 
@@ -154,6 +163,11 @@ public class SugarCanvas extends LCanvas{
      *  loader cannot access it directly (IllegalAccessError) even though the package names match.
      *  Unreadable degrades to non-privileged, so a privileged statement is refused rather than
      *  silently allowed. */
+    /** Public bridge so assist packages (such as autocomplete) can query privilege without reflection. */
+    public boolean isPrivileged(){
+        return editingPrivileged();
+    }
+
     protected boolean editingPrivileged(){
         if(privilegedField == null) return false;
         try{
@@ -176,11 +190,11 @@ public class SugarCanvas extends LCanvas{
         super.draw();
         JumpLineColor.patchAllCurves(this);
         if(!BoxSelect.isSelecting() && !BoxSelect.isDragging()){
-            arc.math.Mat oldTrans = new arc.math.Mat().set(Draw.trans());
+            savedTrans.set(Draw.trans());
             Draw.trans().idt();
             BoxSelect.drawHighlights(this);
             BoxSelect.drawColorScrollbar(this);
-            Draw.trans(oldTrans);
+            Draw.trans(savedTrans);
         }
     }
 
@@ -264,7 +278,8 @@ public class SugarCanvas extends LCanvas{
     /** 该积木发射的指令数：多行表达式卡按行数算，其余一条。 */
     private static int mlogLineCount(LCanvas.StatementElem elem){
         if(elem.st instanceof ExprStatement expression){
-            if(expression.lastOps == null){
+            if(expression.lastOps == null && !java.util.Objects.equals(expression.lastAttemptedExpr, expression.expr)){
+                expression.lastAttemptedExpr = expression.expr;
                 try{
                     expression.lastOps = ExprCompiler.compile(expression.dest, expression.expr);
                 }catch(Exception ignored){
@@ -531,6 +546,23 @@ public class SugarCanvas extends LCanvas{
         }
         structure.refresh();
         notifyMutate();
+        if(!suppressHistory){
+            boolean shownFirstAdd = TutorialHints.onStatementAdded(statement);
+            if(!shownFirstAdd){
+                TutorialHints.showGuardToastIfNeeded(currentStatementList());
+            }
+        }
+    }
+
+    private java.util.List<LStatement> currentStatementList(){
+        java.util.List<LStatement> list = new java.util.ArrayList<>();
+        if(statements == null) return list;
+        for(Element child : statements.getChildren()){
+            if(child instanceof StatementElem elem && elem.st != null){
+                list.add(elem.st);
+            }
+        }
+        return list;
     }
 
     private void notifyMutate(){
@@ -584,7 +616,35 @@ public class SugarCanvas extends LCanvas{
                 getCells().peek().height(0f).minHeight(0f).pad(0f);
                 getChildren().peek().visible = false;
             }
+            installQuickRefButton(statement);
             fixActionIconHitBounds();
+        }
+
+        /** Adds a small '?' button on LogicSugar card headers (placed before action buttons, away from X delete). */
+        private void installQuickRefButton(LStatement statement){
+            if(statement instanceof BlockEndStatement) return;
+            TutorialCatalog.GuideEntry guide = TutorialCatalog.resolve(statement);
+            if(guide == null || getChildren().isEmpty()) return;
+            Element first = getChildren().first();
+            if(!(first instanceof arc.scene.ui.layout.Table header)) return;
+            ImageButton help = new ImageButton(Icon.infoSmall, Styles.logici);
+            help.clicked(() -> QuickRefDrawer.showDialog(guide, null));
+            help.resizeImage(24f);
+            arc.scene.ui.layout.Cell<ImageButton> helpCell = header.add(help).size(24f).padLeft(4f).padRight(6f)
+                .self(c -> logicsugar.assist.SugarTooltip.hint(c, "logicsugar.tutorial.title"));
+            arc.struct.Seq<arc.scene.ui.layout.Cell> cells = header.getCells();
+            int insertIdx = -1;
+            for(int i = 0; i < cells.size - 1; i++){
+                if(cells.get(i).get() instanceof ImageButton btn && isActionButton(btn)){
+                    insertIdx = i;
+                    break;
+                }
+            }
+            if(insertIdx >= 0 && insertIdx < cells.size - 1){
+                cells.remove(cells.size - 1);
+                cells.insert(insertIdx, helpCell);
+                header.invalidate();
+            }
         }
 
         /**
@@ -772,6 +832,8 @@ public class SugarCanvas extends LCanvas{
         private int signature;
         /** 复用缓冲：refresh() 每帧对每条语句算一次签名，复用可避免每帧等量垃圾。 */
         private final StringBuilder signatureBuffer = new StringBuilder();
+        /** 复用栈：syncStatementIndices() 避免每帧分配 ArrayDeque。 */
+        private final Deque<BeginStatement> openStack = new ArrayDeque<>();
 
         void refresh(){
             if(statements == null) return;
@@ -892,6 +954,7 @@ public class SugarCanvas extends LCanvas{
             for(Element child : children) source.add(((StatementElem)child).st);
             compilerInvalid = SugarCompiler.invalidStatements(source);
 
+            Pair[] pairByBegin = new Pair[children.size];
             for(int i = 0; i < children.size; i++){
                 StatementElem elem = (StatementElem)children.get(i);
                 if(elem.st instanceof BeginStatement begin){
@@ -903,34 +966,34 @@ public class SugarCanvas extends LCanvas{
                         if(pair.valid) claimed.put(begin.dest, pair);
                     }
                     pairs.add(pair);
+                    pairByBegin[i] = pair;
                 }
             }
 
-            for(Element child : children){
-                SugarStatementElem elem = (SugarStatementElem)child;
-                int index = children.indexOf(child, true);
-                elem.applyStructure(0, false, compilerInvalid[index] || elem.st instanceof BlockEndStatement && !claimed.containsKey(elem));
+            for(int i = 0; i < children.size; i++){
+                SugarStatementElem elem = (SugarStatementElem)children.get(i);
+                elem.applyStructure(0, false, compilerInvalid[i] || elem.st instanceof BlockEndStatement && !claimed.containsKey(elem));
             }
-            assignRange(0, children.size, 0, false, false, children);
+            assignRange(0, children.size, 0, false, false, children, pairByBegin, claimed);
             statements.invalidateHierarchy();
             markJumpHeightsDirty(SugarCanvas.this);
         }
 
         /** Match each closing block with the nearest still-open structured block. */
         private void syncStatementIndices(SnapshotSeq<Element> children){
-            Deque<BeginStatement> opens = new ArrayDeque<>();
-            for(Element child : children){
-                StatementElem elem = (StatementElem)child;
+            openStack.clear();
+            for(int i = 0; i < children.size; i++){
+                StatementElem elem = (StatementElem)children.get(i);
                 if(elem.st instanceof BeginStatement begin){
-                    opens.push(begin);
-                }else if(elem.st instanceof BlockEndStatement && !opens.isEmpty()){
-                    BeginStatement begin = opens.pop();
+                    openStack.push(begin);
+                }else if(elem.st instanceof BlockEndStatement && !openStack.isEmpty()){
+                    BeginStatement begin = openStack.pop();
                     begin.dest = elem;
-                    begin.destIndex = children.indexOf(elem, true);
+                    begin.destIndex = i;
                 }
             }
-            while(!opens.isEmpty()){
-                BeginStatement begin = opens.pop();
+            while(!openStack.isEmpty()){
+                BeginStatement begin = openStack.pop();
                 begin.dest = null;
                 begin.destIndex = -1;
             }
@@ -944,11 +1007,13 @@ public class SugarCanvas extends LCanvas{
             }
         }
 
-        private void assignRange(int from, int to, int depth, boolean switchBody, boolean ifBody, SnapshotSeq<Element> children){
+        private void assignRange(int from, int to, int depth, boolean switchBody, boolean ifBody,
+                                 SnapshotSeq<Element> children, Pair[] pairByBegin,
+                                 IdentityHashMap<StatementElem, Pair> claimed){
             int currentDepth = depth;
             for(int i = from; i < to; i++){
                 SugarStatementElem elem = (SugarStatementElem)children.get(i);
-                Pair pair = pairAt(i);
+                Pair pair = pairByBegin[i];
 
                 if(switchBody && elem.st instanceof CaseStatement){
                     elem.applyStructure(depth, false, compilerInvalid[i]);
@@ -971,14 +1036,14 @@ public class SugarCanvas extends LCanvas{
                             ((SugarStatementElem)children.get(at)).applyStructure(currentDepth + 1, true, false);
                         }
                     }else{
-                        assignRange(i + 1, pair.endIndex, currentDepth + 1, pair.begin instanceof SwitchBeginStatement, pair.begin instanceof IfBeginStatement, children);
+                        assignRange(i + 1, pair.endIndex, currentDepth + 1, pair.begin instanceof SwitchBeginStatement, pair.begin instanceof IfBeginStatement, children, pairByBegin, claimed);
                     }
                     end.applyStructure(currentDepth, false, compilerInvalid[pair.endIndex]);
                     i = pair.endIndex;
                     continue;
                 }
 
-                boolean invalid = compilerInvalid[i] || elem.st instanceof BeginStatement || (elem.st instanceof BlockEndStatement && !isClaimed(elem));
+                boolean invalid = compilerInvalid[i] || elem.st instanceof BeginStatement || (elem.st instanceof BlockEndStatement && !claimed.containsKey(elem));
                 elem.applyStructure(currentDepth, false, invalid);
             }
         }

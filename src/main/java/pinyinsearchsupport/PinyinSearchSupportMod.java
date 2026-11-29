@@ -18,6 +18,7 @@ public class PinyinSearchSupportMod extends Mod{
     /** When true, this mod is running as a bundled component inside Neon. */
     public static boolean bekBundled = false;
 
+
     public static final String keyEnabled   = "pss-enabled";
     public static final String keyFuzzy     = "pss-fuzzy";
     public static final String keyInitials  = "pss-initials";
@@ -61,22 +62,23 @@ public class PinyinSearchSupportMod extends Mod{
         if(ui == null || ui.settings == null) return;
         if(bekBundled) return;
 
-        ui.settings.addCategory("@pss.category", Icon.zoom, this::bekBuildSettings);
+        if(!bekBundled) ui.settings.addCategory("@pss.category", Icon.zoom, this::bekBuildSettings);
     }
-
     /** Populates a {@link mindustry.ui.dialogs.SettingsMenuDialog.SettingsTable} with this mod's settings. */
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
-        if(table == null) return;
-        try{
-            table.checkPref(keyEnabled, true);
-            table.checkPref(keyFuzzy, true);
-            table.checkPref(keyInitials, true);
-            table.checkPref(keyHeteronym, true);
-            table.sliderPref(keyDelayMs, defaultDelayMs, 0, 1500, 10, value -> value + " ms");
-            if(!bekBundled) table.checkPref(GithubUpdateCheck.enabledKey(), true);
-            if(!bekBundled) table.checkPref(GithubUpdateCheck.showDialogKey(), true);
-        }catch(Throwable t){
-            Log.warn("[PinyinSearchSupport] bekBuildSettings failed: @", t.getMessage());
-        }
+            if(table == null) return;
+            try{
+                table.checkPref(keyEnabled, true);
+                table.checkPref(keyFuzzy, true);
+                table.checkPref(keyInitials, true);
+                table.checkPref(keyHeteronym, true);
+                table.sliderPref(keyDelayMs, defaultDelayMs, 0, 1500, 10, value -> value + " ms");
+                if(!bekBundled) table.checkPref(GithubUpdateCheck.enabledKey(), true);
+                if(!bekBundled) table.checkPref(GithubUpdateCheck.showDialogKey(), true);
+            }catch(Throwable t){
+                Log.warn("[PinyinSearchSupport] buildSettings failed: @", t.getMessage());
+            }
+        
     }
+
 }

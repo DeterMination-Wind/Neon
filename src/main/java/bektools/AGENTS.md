@@ -21,7 +21,7 @@
 
 - 子模组主类提供 `public static boolean bekBundled` 与 `public void bekBuildSettings(SettingsMenuDialog.SettingsTable table)`。
 - `bekBundled=true` 时不得再注册独立 `ui.settings.addCategory(...)`；有 `registerSettings()` 的模块在 bundled 时必须 `if(bekBundled) return;`。
-- 聚合入口在 `buildModuleEntries()` 用 `ModuleEntry` 挂载（标题、图标、`enableKey`、builder）；有主开关的模块关闭时收进“已禁用”折叠区；没有独立设置项的模块也要给占位 `bektools.section.<id>.none`。
+- 聚合入口在 `buildModuleEntries()` 用 `NeonSettingsModule` 挂载（模块 ID、`NeonSettingsTab`、标题、图标、`enableKey`、builder、状态回调）；被加载门关闭或初始化失败的模块由工作台以 `ModuleRuntimeState` 统一展示；没有独立设置项的模块也要给占位 `bektools.section.<id>.none`。
 - 分组标题/说明写入 `tools/bektools-bundles/bundle.properties` 与 `bundle_zh_CN.properties`，确认合并后的 `src/main/resources/bundles/bundle*.properties` 可用。
 - 样式统一用 `bektools.ui.RbmStyle`；`brf` 通过 `BetterRTSFormationSettings.configure()` 回调把设置交给 Neon，这是等价形态。
 
@@ -32,11 +32,10 @@
 
 ## 设置页渲染陷阱
 
-MindustryX 的 `SettingsTable.act()` 在 `list.size` 变化时会自动重建（`lastSize` 短路），与原版不同。`NestedSettingsTable.build()` 覆盖、`redrawSettings()` 手动重建、`addModuleGroupPref()` 走 `pref()`、`finishBuild()` 清空并重放 `pref` 项，都是为此存在。
+MindustryX 的 `SettingsTable.act()` 在 `list.size` 变化时会自动重建（`lastSize` 短路），与原版不同。外层分类固定只注册单一 `NeonSettingsHostSetting`（`list.size` 恒为 1），右栏 `SubmodSettingsHostTable` 内联渲染且保留无 `@Override` 的 `build()` 覆盖，都是为此存在。
 
-- `build()` 故意不加 `@Override`：原版没有这个可覆盖方法，MindustryX 运行时才会分派。
-- 展开分组时 `list` 从 0 增长到 N；不抑制会重放内容、折叠子分组并追加原版 reset 按钮。
-- 改设置页渲染前先读这些注释；不要为“统一”删掉覆盖。
+- `SubmodSettingsHostTable.build()` 故意不加 `@Override`：原版没有这个可覆盖方法，MindustryX 运行时才会分派；直接 `return this;` 而不 `clearChildren()`，可避免重放丢行与追加原版 reset 按钮。
+- 改设置页渲染前先读这些注释；不要为“统一”删掉覆盖或拆散单一宿主项。
 
 ## 改动守则
 

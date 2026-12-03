@@ -28,6 +28,10 @@ public final class LogicSugarSettings{
      *  （strip / emit），也是联机门禁的入口：{@code SugarCompiler.currentAssertEmit()} 在网络
      *  会话中强制 strip。改 key 会让老存档的设置静默回落到默认值，删掉则失去单机调试构建能力。 */
     public static final String settingAssertEmit = "logicsugar.assertEmit";
+    public static final String settingEditorDefaultMode = "logicsugar.editorDefaultMode";
+    public static final String settingLastEditorMode = "logicsugar.lastEditorMode";
+    public static final String settingCodeStyle = "logicsugar.codeStyle";
+    public static final String settingCodeLineSpacing = "logicsugar.codeLineSpacing";
 
     /** The page this mod owns. Kept so its descriptions can be re-flowed whenever the page is
      *  opened: the line breaks depend on the window width, which can change while the game runs. */
@@ -67,11 +71,13 @@ public final class LogicSugarSettings{
         table.pref(new EditorConflictSetting(LogicSugarMod.settingEditorConflict, LogicSugarMod.EditorConflict.ask.id));
         table.pref(new LibraryButtonSetting("logicsugar.funclib"));
         addUnitFlagsPref(table);
+        addWorldAnnotationPrefs(table);
         addBoxSelectPrefs(table);
         addCompactCardsPref(table);
         addAutocompletePref(table);
         addTutorialPrefs(table);
         addAutoDataParallelPref(table);
+        addTsEditorPrefs(table);
         if(includeJumpLines){
             logicsugar.assist.JumpLineColor.buildSettings(table);
         }
@@ -380,4 +386,188 @@ public final class LogicSugarSettings{
             table.row();
         }
     }
+    /** Default editor mode preference ("block" | "code" | "remember"), registered in both standalone and Neon modes. */
+    public static String editorDefaultMode(){
+        try{
+            return Core.settings == null ? "block" : Core.settings.getString(settingEditorDefaultMode, "block");
+        }catch(Throwable ignored){
+            return "block";
+        }
+    }
+
+    public static logicsugar.assist.ts.CodeLanguage codeStyle(){
+        try{
+            return logicsugar.assist.ts.CodeLanguage.fromId(Core.settings == null ? "ts" : Core.settings.getString(settingCodeStyle, "ts"));
+        }catch(Throwable ignored){
+            return logicsugar.assist.ts.CodeLanguage.TS;
+        }
+    }
+
+    public static void setCodeStyle(logicsugar.assist.ts.CodeLanguage lang){
+        try{
+            if(Core.settings != null && lang != null) Core.settings.put(settingCodeStyle, lang.id);
+        }catch(Throwable ignored){}
+    }
+
+    public static float codeLineSpacingScale(){
+        int pct = Core.settings != null ? Core.settings.getInt(settingCodeLineSpacing, 120) : 120;
+        return arc.math.Mathf.clamp(pct, 100, 220) / 100f;
+    }
+
+    public static void addTsEditorPrefs(SettingsMenuDialog.SettingsTable table){
+        table.pref(new EditorDefaultModeSetting(settingEditorDefaultMode, "block"));
+        table.pref(new CodeStyleSetting(settingCodeStyle, "ts"));
+        table.sliderPref(settingCodeLineSpacing, 120, 100, 220, 10, i -> i + "%");
+    }
+
+    public static class CodeStyleSetting extends SettingsMenuDialog.SettingsTable.Setting{
+        private static final String[] styles = {"ts", "cpp", "python"};
+        private final String def;
+
+        public CodeStyleSetting(String name, String def){
+            super(name);
+            this.def = def;
+            Core.settings.defaults(name, def);
+        }
+
+        @Override
+        public void add(SettingsMenuDialog.SettingsTable table){
+            logicsugar.assist.annotation.WorldAnnotationOverlay.applySettings();
+            addDesc(table.table(box -> {
+                box.left();
+                box.add(title).left().growX().wrap().padRight(8f);
+                arc.scene.ui.TextButton[] btnRef = {null};
+                btnRef[0] = box.button(valueLabel(Core.settings.getString(name, def)), Styles.logict, () -> {
+                    String now = Core.settings.getString(name, def);
+                    int idx = 0;
+                    for(int i = 0; i < styles.length; i++){
+                        if(styles[i].equals(now)){ idx = i; break; }
+                    }
+                    String next = styles[(idx + 1) % styles.length];
+                    Core.settings.put(name, next);
+                    if(btnRef[0] != null) btnRef[0].setText(valueLabel(next));
+                }).minWidth(150f).height(44f).right().get();
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
+            table.row();
+        }
+
+        private String valueLabel(String style){
+            return Core.bundle.get("logicsugar.ts.setting.style." + style, style);
+        }
+    }
+
+    public static class EditorDefaultModeSetting extends SettingsMenuDialog.SettingsTable.Setting{
+        private static final String[] modes = {"block", "code", "remember"};
+        private final String def;
+
+        public EditorDefaultModeSetting(String name, String def){
+            super(name);
+            this.def = def;
+            Core.settings.defaults(name, def);
+        }
+
+        @Override
+        public void add(SettingsMenuDialog.SettingsTable table){
+            addDesc(table.table(box -> {
+                box.left();
+                box.add(title).left().growX().wrap().padRight(8f);
+                arc.scene.ui.TextButton[] btnRef = {null};
+                btnRef[0] = box.button(valueLabel(Core.settings.getString(name, def)), Styles.logict, () -> {
+                    String now = Core.settings.getString(name, def);
+                    int idx = 0;
+                    for(int i = 0; i < modes.length; i++){
+                        if(modes[i].equals(now)){ idx = i; break; }
+                    }
+                    String next = modes[(idx + 1) % modes.length];
+                    Core.settings.put(name, next);
+                    if(btnRef[0] != null) btnRef[0].setText(valueLabel(next));
+                }).minWidth(150f).height(44f).right().get();
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
+            table.row();
+        }
+
+        private String valueLabel(String mode){
+            return Core.bundle.get("logicsugar.ts.setting.mode." + mode, mode);
+        }
+    }
+
+    /** World region border & text-box annotation hotkey, visibility, thickness, and pin toggle. */
+    public static void addWorldAnnotationPrefs(SettingsMenuDialog.SettingsTable table){
+        table.pref(new RegionMarkHotkeySetting("logicsugar.regionMark.hotkey"));
+        table.checkPref(logicsugar.assist.annotation.WorldAnnotationOverlay.settingVisible, true,
+            b -> logicsugar.assist.annotation.WorldAnnotationOverlay.visible = b);
+        table.sliderPref(logicsugar.assist.annotation.WorldAnnotationOverlay.settingStrokePct, 100, 60, 200, 10, i -> {
+            logicsugar.assist.annotation.WorldAnnotationOverlay.strokePct = i;
+            return i + "%";
+        });
+    }
+
+    /** Interactive hotkey binder + clear + pin-mode toggle for world region & text annotations. */
+    public static class RegionMarkHotkeySetting extends SettingsMenuDialog.SettingsTable.Setting{
+        public RegionMarkHotkeySetting(String name){
+            super(name);
+        }
+
+        @Override
+        public void add(SettingsMenuDialog.SettingsTable table){
+            addDesc(table.table(box -> {
+                box.left();
+                box.add(title).padRight(10f).padLeft(4f);
+                arc.scene.ui.TextButton[] keyBtn = {null};
+                keyBtn[0] = box.button(
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName(),
+                    Styles.logict,
+                    () -> openCaptureDialog(keyBtn[0])
+                ).minWidth(120f).height(44f).padRight(6f).get();
+                keyBtn[0].update(() -> keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName()));
+
+                box.button(Core.bundle.get("logicsugar.regionMark.clearKey", "Clear"), Styles.logict, () -> {
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.clearHotkey();
+                    if(keyBtn[0] != null){
+                        keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName());
+                    }
+                }).minWidth(72f).height(44f).padRight(6f);
+
+                arc.scene.ui.TextButton[] pinBtn = {null};
+                pinBtn[0] = box.button("", Styles.logict, () -> {
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.togglePinned();
+                }).minWidth(96f).height(44f).get();
+                pinBtn[0].update(() -> pinBtn[0].setText(
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.isPinned()
+                        ? Core.bundle.get("logicsugar.regionMark.unpin", "Unpin")
+                        : Core.bundle.get("logicsugar.regionMark.pin", "Pin")
+                ));
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
+            table.row();
+        }
+
+        private static void openCaptureDialog(arc.scene.ui.TextButton keyBtn){
+            mindustry.ui.dialogs.BaseDialog d = new mindustry.ui.dialogs.BaseDialog(
+                Core.bundle.get("logicsugar.regionMark.bindTitle", "Bind Annotation Hotkey")
+            );
+            d.cont.add(Core.bundle.get("logicsugar.regionMark.bindPrompt", "Press any key to bind (Esc to cancel)..."))
+                .pad(16f).row();
+            d.buttons.button("@cancel", d::hide).size(140f, 48f);
+            d.addListener(new arc.scene.event.InputListener(){
+                @Override
+                public boolean keyDown(arc.scene.event.InputEvent event, arc.input.KeyCode keycode){
+                    if(keycode == arc.input.KeyCode.escape || keycode == arc.input.KeyCode.back){
+                        d.hide();
+                        return true;
+                    }
+                    if(keycode == arc.input.KeyCode.unknown || keycode == arc.input.KeyCode.unset){
+                        return true;
+                    }
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.bindHotkey(keycode);
+                    if(keyBtn != null){
+                        keyBtn.setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName());
+                    }
+                    d.hide();
+                    return true;
+                }
+            });
+            d.show();
+        }
+    }
+
 }

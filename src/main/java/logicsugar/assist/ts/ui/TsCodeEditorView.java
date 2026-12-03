@@ -1,0 +1,787 @@
+package logicsugar.assist.ts.ui;
+
+import arc.Core;
+import arc.func.Prov;
+import arc.math.geom.Vec2;
+import arc.input.KeyCode;
+import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
+import arc.scene.ui.ScrollPane;
+import arc.scene.ui.layout.Table;
+import arc.util.Time;
+import logicsugar.assist.EditHistory;
+import logicsugar.assist.ts.CodeLanguage;
+import logicsugar.assist.ts.TsAssistScheduler;
+import logicsugar.assist.ts.TsBridge;
+import logicsugar.assist.ts.TsCompletionEngine;
+import logicsugar.assist.ts.TsCompletionItem;
+import logicsugar.assist.ts.TsCodeGuideCatalog;
+import logicsugar.assist.ts.TsDiagnostic;
+import logicsugar.assist.ts.TsDiagnosticsEngine;
+import mindustry.ui.Styles;
+
+import java.util.List;
+
+/**
+ * Full TypeScript code editor view composed of {@link CodeGutter}, {@link CodeTextArea}
+ * inside a Mindustry {@link ScrollPane}, {@link TsDiagnosticsPanel}, {@link TsAutocompletePopup},
+ * {@link TsAssistScheduler}, and {@link EditHistory} undo/redo.
+ */
+public class TsCodeEditorView extends Table{
+    public interface StatusListener{
+        void onStatusUpdated(int instructionCount, int instructionLimit, boolean overBudget,
+                             int errorCount, int warningCount);
+        void onCaretUpdated(int line, int col);
+        void onDirtyChanged(boolean dirty);
+    }
+
+    private final CodeTextArea codeArea;
+    private final CodeGutter gutter;
+    private final ScrollPane scrollPane;
+    private final TsDiagnosticsPanel diagnosticsPanel;
+    private final TsAutocompletePopup popup;
+    private final TsMobileCompletionBar mobileCompletionBar;
+    private final Table mobileCompletionSlot = new Table();
+    private final TsMobileSymbolBar mobileSymbolBar;
+    private final DiagnosticStripe diagnosticStripe;
+    public arc.func.Boolc onImeVisibilityChanged;
+    private boolean lastImeVisible = false;
+    private final TsCodeGuidePanel guidePanel;
+    private final Table guideSlot = new Table();
+    private final Table findSlot = new Table();
+    private final Table findBar;
+    private final arc.scene.ui.TextField findField;
+    private final arc.scene.ui.Label findCountLabel;
+    private boolean findVisible = false;
+    private int[] findMatches = new int[0];
+    private int findActiveIndex = -1;
+    private final java.util.Deque<Integer> undoCarets = new java.util.ArrayDeque<>();
+    private final java.util.Deque<Integer> redoCarets = new java.util.ArrayDeque<>();
+    private final TsAssistScheduler scheduler = new TsAssistScheduler();
+    private final EditHistory history = new EditHistory();
+    private final Vec2 tmpCaretPos = new Vec2();
+
+    private Prov<TsDiagnosticsEngine.AnalysisContext> analysisCtxProv;
+    private Prov<TsDiagnosticsEngine.CompileContext> compileCtxProv;
+    private StatusListener statusListener;
+    private boolean dirty = false;
+    private boolean applyingHistory = false;
+    private float lastScrollY = -1f;
+    private float lastImeBottomPad = 0f;
+    private final arc.scene.Element imeSpacer = new arc.scene.Element(){
+        @Override public float getPrefHeight(){ return lastImeBottomPad; }
+        @Override public float getMinHeight(){ return lastImeBottomPad; }
+        @Override public float getMaxHeight(){ return lastImeBottomPad; }
+    };
+    private MobileImeBridge.Client findImeClient;
+    private final TsAssistScheduler.Listener cachedSchedulerListener = schedulerListener();
+
+    public TsCodeEditorView(){
+        if(mindustry.Vars.mobile && mindustry.gen.Tex.whiteui != null){
+            setBackground(((arc.scene.style.TextureRegionDrawable)mindustry.gen.Tex.whiteui)
+                .tint(arc.graphics.Color.valueOf("141518")));
+        }else{
+            setBackground(Styles.black8);
+        }
+
+        codeArea = new CodeTextArea("");
+        scrollPane = new ScrollPane(codeArea, Styles.smallPane);
+        scrollPane.setFadeScrollBars(false);
+        scrollPane.setScrollingDisabled(false, false);
+        if(!mindustry.Vars.mobile) scrollPane.setFlickScroll(false);
+        codeArea.setHostScrollPane(scrollPane);
+
+        gutter = new CodeGutter(codeArea, scrollPane);
+
+        diagnosticsPanel = new TsDiagnosticsPanel(diag -> {
+            codeArea.jumpToDiagnostic(diag.line, diag.column, diag.endColumn, true);
+        });
+
+        popup = new TsAutocompletePopup(item -> {
+            codeArea.applyCompletion(item);
+            if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
+        });
+
+        mobileCompletionBar = new TsMobileCompletionBar(item -> {
+            codeArea.applyCompletion(item);
+            codeArea.keepMobileImeAlive();
+        }, this::syncMobileCompletionSlot);
+
+        mobileSymbolBar = new TsMobileSymbolBar(new TsMobileSymbolBar.Callbacks(){
+            @Override
+            public void onTab(){
+                if(mobileCompletionBar.isShowing()){
+                    mobileCompletionBar.commitSelected();
+                }else{
+                    codeArea.insertText("  ", 0);
+                }
+            }
+
+            @Override
+            public void onInsert(String text, int cursorBack){
+                codeArea.insertText(text, cursorBack);
+            }
+        }, mobileCompletionBar::isShowing);
+
+        diagnosticStripe = new DiagnosticStripe();
+
+        guidePanel = new TsCodeGuidePanel(this::insertGuideExample, () -> {
+            guideSlot.clearChildren();
+            invalidateHierarchy();
+        });
+
+        // Ctrl + Mouse Wheel font zoom on ScrollPane (intercepts before scrolling)
+        scrollPane.addCaptureListener(new InputListener(){
+            @Override
+            public boolean scrolled(InputEvent event, float x, float y, float amountX, float amountY){
+                if(Core.input.ctrl()){
+                    float step = amountY < 0 ? 0.1f : -0.1f;
+                    codeArea.adjustFontScale(step);
+                    gutter.invalidateHierarchy();
+                    event.stop();
+                    return true;
+                }
+                return false;
+            }
+        });
+
+        // Collapsible Ctrl+F Find bar
+        findBar = new Table(Styles.black8);
+        findBar.left().margin(4f, 8f, 4f, 8f);
+        findField = createInlineFindField();
+        findField.setMessageText(logicsugar.assist.L10n.text("logicsugar.ts.find.placeholder", "Find in code..."));
+        findCountLabel = new arc.scene.ui.Label("0/0", Styles.defaultLabel);
+        findCountLabel.setFontScale(0.82f);
+        findCountLabel.setColor(mindustry.graphics.Pal.lightishGray);
+        findField.changed(() -> runFind(findField.getText(), true));
+        findField.addListener(new arc.scene.event.InputListener(){
+            @Override public boolean keyDown(arc.scene.event.InputEvent event, arc.input.KeyCode keycode){
+                if(keycode == arc.input.KeyCode.enter){
+                    navigateFind(Core.input.shift() ? -1 : 1);
+                    return true;
+                }
+                if(keycode == arc.input.KeyCode.escape){
+                    closeFindBar();
+                    return true;
+                }
+                return false;
+            }
+        });
+        findBar.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(18f).padRight(6f);
+        if(mindustry.Vars.mobile){
+            findBar.add(findField).growX().minWidth(80f).height(30f).padRight(6f);
+        }else{
+            findBar.add(findField).width(260f).height(30f).padRight(8f);
+        }
+        findBar.add(findCountLabel).minWidth(40f).padRight(6f);
+        findBar.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(28f).padRight(2f);
+        findBar.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(28f).padRight(4f);
+        if(!mindustry.Vars.mobile) findBar.add().growX();
+        findBar.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(28f);
+
+        add(findSlot).growX().row();
+        add(mobileCompletionSlot).growX().minWidth(0f).row();
+
+        // Main horizontal split: gutter + scrollable code area + right-edge diagnostic stripe + quick guide
+        table(main -> {
+            main.add(gutter).growY();
+            main.add(scrollPane).grow().minWidth(0f);
+            main.add(diagnosticStripe).width(5f).growY();
+            main.add(guideSlot).growY();
+        }).grow().minWidth(0f).row();
+
+        // Bottom collapsible Problems panel
+        add(diagnosticsPanel).growX().minWidth(0f).row();
+
+        // Mobile keyboard-docked Tab & symbol accessory bar (pinned directly above soft keyboard)
+        if(mindustry.Vars.mobile){
+            add(mobileSymbolBar).growX().minWidth(0f).row();
+            add(imeSpacer).growX().minWidth(0f);
+        }
+
+        wireEditorCallbacks();
+    }
+
+    private void wireEditorCallbacks(){
+        codeArea.externalKeyHandler = key -> mindustry.Vars.mobile
+            ? mobileCompletionBar.handleKeyDown(key)
+            : popup.handleKeyDown(key);
+        codeArea.onTouchDismissPopup = () -> {
+            if(!mindustry.Vars.mobile) popup.hidePopup();
+        };
+
+        codeArea.onTextEdited = text -> {
+            if(!applyingHistory){
+                history.record(text);
+                undoCarets.push(codeArea.getCursorPosition());
+                redoCarets.clear();
+            }
+            setDirty(true);
+            scheduler.onDocumentEdited(text, Time.millis());
+        };
+
+        codeArea.onCharTyped = ch -> {
+            if(TsCompletionEngine.shouldAutoTrigger(codeArea.getText(), codeArea.getCursorPosition(), ch, codeArea.getHighlightTokens())){
+                refreshAutocomplete(false);
+            }else if(popup.isShowing()){
+                refreshAutocomplete(false);
+            }
+        };
+
+        codeArea.onTriggerAutocomplete = () -> refreshAutocomplete(true);
+
+        codeArea.onCaretMoved = () -> {
+            if(statusListener != null){
+                statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+            }
+        };
+
+        codeArea.onUndoRequested = this::undo;
+        codeArea.onOpenFind = this::openFindBar;
+        codeArea.onRedoRequested = this::redo;
+        codeArea.onCtrlClick = this::openGuideAt;
+        codeArea.onFontScaleChanged = scale -> {
+            gutter.invalidateHierarchy();
+            if(mindustry.Vars.ui != null){
+                int pct = Math.round(scale * 100f);
+                mindustry.Vars.ui.showInfoFade((TsCodeGuideCatalog.isChinese() ? "代码字体缩放：" : "Code zoom: ") + pct + "%");
+            }
+        };
+    }
+
+    public void openGuideAt(int offset){
+        String sym = TsCodeGuideCatalog.extractSymbolAt(codeArea.getText(), offset);
+        guidePanel.showForSymbol(sym, codeArea.getLanguage());
+        if(!guideSlot.hasChildren()){
+            guideSlot.add(guidePanel).growY();
+        }
+        invalidateHierarchy();
+    }
+
+    public void openFindBar(){
+        findVisible = true;
+        findSlot.clearChildren();
+        findSlot.add(findBar).growX().height(38f);
+        String sel = codeArea.getSelection();
+        if(sel != null && !sel.isEmpty() && sel.indexOf('\n') < 0 && sel.length() <= 60){
+            findField.setText(sel);
+        }
+        runFind(findField.getText(), false);
+        if(Core.scene != null) Core.scene.setKeyboardFocus(findField);
+        invalidateHierarchy();
+    }
+
+    public void closeFindBar(){
+        findVisible = false;
+        findSlot.clearChildren();
+        findMatches = new int[0];
+        findActiveIndex = -1;
+        codeArea.setFindHighlights(findMatches, 0, -1);
+        if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
+        invalidateHierarchy();
+    }
+
+    private void runFind(String query, boolean jumpToFirst){
+        if(query == null || query.isEmpty()){
+            findMatches = new int[0];
+            findActiveIndex = -1;
+            findCountLabel.setText("0/0");
+            codeArea.setFindHighlights(findMatches, 0, -1);
+            return;
+        }
+        String text = codeArea.getText();
+        String loText = text.toLowerCase(java.util.Locale.ROOT);
+        String loQ = query.toLowerCase(java.util.Locale.ROOT);
+        java.util.List<Integer> list = new java.util.ArrayList<>();
+        int idx = 0;
+        while((idx = loText.indexOf(loQ, idx)) >= 0){
+            list.add(idx);
+            idx += Math.max(1, loQ.length());
+        }
+        findMatches = new int[list.size()];
+        for(int i = 0; i < list.size(); i++) findMatches[i] = list.get(i);
+        if(findMatches.length == 0){
+            findActiveIndex = -1;
+            findCountLabel.setText("0/0");
+            codeArea.setFindHighlights(findMatches, query.length(), -1);
+            return;
+        }
+        int caret = codeArea.getCursorPosition();
+        findActiveIndex = 0;
+        for(int i = 0; i < findMatches.length; i++){
+            if(findMatches[i] >= caret){ findActiveIndex = i; break; }
+        }
+        findCountLabel.setText((findActiveIndex + 1) + "/" + findMatches.length);
+        codeArea.setFindHighlights(findMatches, query.length(), findActiveIndex);
+        if(jumpToFirst){
+            jumpToFindMatch(findActiveIndex, query.length());
+        }
+    }
+
+    private void navigateFind(int delta){
+        String q = findField.getText();
+        if(q == null || q.isEmpty()) return;
+        if(findMatches.length == 0){ runFind(q, true); return; }
+        findActiveIndex = (findActiveIndex + delta + findMatches.length) % findMatches.length;
+        findCountLabel.setText((findActiveIndex + 1) + "/" + findMatches.length);
+        codeArea.setFindHighlights(findMatches, q.length(), findActiveIndex);
+        jumpToFindMatch(findActiveIndex, q.length());
+    }
+
+    private void jumpToFindMatch(int idx, int len){
+        if(idx < 0 || idx >= findMatches.length) return;
+        int start = findMatches[idx];
+        int end = Math.min(start + len, codeArea.getText().length());
+        codeArea.setSelection(start, end);
+        codeArea.scrollToLine(codeArea.getHighlightTokens().lineOf(start));
+        codeArea.ensureCursorVisible();
+        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+    }
+
+    public void toggleGuidePanel(){
+        if(guidePanel.isOpen()){
+            guidePanel.closePanel();
+        }else{
+            openGuideAt(codeArea.getCursorPosition());
+        }
+    }
+
+    private void insertGuideExample(String example){
+        if(example == null || example.isEmpty()) return;
+        String cur = codeArea.getText();
+        int pos = Math.max(0, Math.min(codeArea.getCursorPosition(), cur.length()));
+        String prefix = (pos > 0 && cur.charAt(pos - 1) != '\n') ? "\n" : "";
+        String suffix = (pos < cur.length() && cur.charAt(pos) != '\n') ? "\n" : "";
+        String next = cur.substring(0, pos) + prefix + example + suffix + cur.substring(pos);
+        codeArea.setCodeText(next);
+        codeArea.setCursorPosition(pos + prefix.length() + example.length());
+        history.record(next);
+        setDirty(true);
+        scheduler.onDocumentEdited(next, Time.millis());
+        if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
+    }
+
+    public void bindContexts(Prov<TsDiagnosticsEngine.AnalysisContext> aProv,
+                             Prov<TsDiagnosticsEngine.CompileContext> cProv,
+                             StatusListener listener){
+        this.analysisCtxProv = aProv;
+        this.compileCtxProv = cProv;
+        this.statusListener = listener;
+    }
+
+    public void setLanguage(CodeLanguage lang){
+        codeArea.setLanguage(lang);
+        if(guidePanel != null) guidePanel.refreshLanguage(lang);
+    }
+
+    public void loadCode(String tsCode, boolean markDirty){
+        codeArea.refreshLineSpacingFromSettings();
+        String safe = tsCode == null ? "" : tsCode;
+        popup.hidePopup();
+        codeArea.setCodeText(safe);
+        history.reset(safe);
+        setDirty(markDirty);
+        TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
+        TsDiagnosticsEngine.CompileContext cCtx = compileCtxProv != null ? compileCtxProv.get() : TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        scheduler.runNow(safe, aCtx, cCtx, cachedSchedulerListener);
+    }
+
+    public String getCode(){
+        return codeArea.getText();
+    }
+
+    public boolean isDirty(){
+        return dirty;
+    }
+
+    public void setDirty(boolean dirty){
+        if(this.dirty != dirty){
+            this.dirty = dirty;
+            if(statusListener != null) statusListener.onDirtyChanged(dirty);
+        }
+    }
+
+    public void adjustLineSpacing(int deltaPercent){
+        codeArea.adjustCodeLineSpacing(deltaPercent);
+        gutter.invalidateHierarchy();
+    }
+
+    public int getLineSpacingPercent(){
+        return codeArea.getCodeLineSpacingPercent();
+    }
+
+    public void focusEditor(){
+        if(Core.scene != null){
+            Core.scene.setKeyboardFocus(codeArea);
+        }
+    }
+
+    public void hidePopup(){
+        popup.hidePopup();
+        mobileCompletionBar.hideBar();
+    }
+
+    public boolean isPopupShowing(){
+        return mindustry.Vars.mobile ? mobileCompletionBar.isShowing() : popup.isShowing();
+    }
+
+    private void syncMobileCompletionSlot(){
+        mobileCompletionSlot.clearChildren();
+        if(mobileCompletionBar.isShowing()){
+            mobileCompletionSlot.add(mobileCompletionBar).growX().minWidth(0f);
+        }
+        invalidateHierarchy();
+    }
+
+    public void toggleDiagnosticsPanel(){
+        diagnosticsPanel.toggle();
+    }
+
+    public void showDiagnosticsPanel(){
+        diagnosticsPanel.setExpanded(true);
+    }
+
+    public void formatCurrentCode(){
+        TsDiagnosticsEngine.AnalysisContext ctx = analysisCtxProv != null ? analysisCtxProv.get() : null;
+        boolean priv = ctx != null && ctx.privileged;
+        CodeLanguage lang = ctx != null ? ctx.language : CodeLanguage.TS;
+        String formatted = TsBridge.format(codeArea.getText(), priv, lang);
+        if(!formatted.equals(codeArea.getText())){
+            int cur = Math.min(codeArea.getCursorPosition(), formatted.length());
+            codeArea.setCodeText(formatted);
+            codeArea.clearSelection();
+            codeArea.setCursorPosition(cur);
+            history.record(formatted);
+            setDirty(true);
+            scheduler.onDocumentEdited(formatted, Time.millis());
+        }
+    }
+
+    public void undo(){
+        if(!history.canUndo()) return;
+        String prev = history.undo(codeArea.getText());
+        if(prev == null) return;
+        applyingHistory = true;
+        try{
+            codeArea.setCodeText(prev);
+            history.applied(prev);
+        redoCarets.push(codeArea.getCursorPosition());
+        if(!undoCarets.isEmpty()) codeArea.setCursorPosition(Math.max(0, Math.min(undoCarets.pop(), prev.length())));
+        codeArea.ensureCursorVisible();
+        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+            setDirty(true);
+            scheduler.onDocumentEdited(prev, Time.millis());
+        }finally{
+            applyingHistory = false;
+        }
+    }
+
+    public void redo(){
+        if(!history.canRedo()) return;
+        String next = history.redo(codeArea.getText());
+        if(next == null) return;
+        applyingHistory = true;
+        try{
+            codeArea.setCodeText(next);
+            history.applied(next);
+        undoCarets.push(codeArea.getCursorPosition());
+        if(!redoCarets.isEmpty()) codeArea.setCursorPosition(Math.max(0, Math.min(redoCarets.pop(), next.length())));
+        codeArea.ensureCursorVisible();
+        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+            setDirty(true);
+            scheduler.onDocumentEdited(next, Time.millis());
+        }finally{
+            applyingHistory = false;
+        }
+    }
+
+    public TsDiagnosticsEngine.DeepResult compileNow(){
+        TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
+        TsDiagnosticsEngine.CompileContext cCtx = compileCtxProv != null ? compileCtxProv.get() : TsDiagnosticsEngine.CompileContext.defaults(false, false);
+        TsDiagnosticsEngine.DeepResult res = TsBridge.compile(codeArea.getText(), aCtx, cCtx);
+        applyDiagnostics(res.allDiagnostics);
+        if(statusListener != null){
+            statusListener.onStatusUpdated(res.instructionCount, res.instructionLimit, res.overBudget, res.errorCount, res.warningCount);
+        }
+        return res;
+    }
+
+    public void jumpToFirstError(List<TsDiagnostic> diags){
+        if(diags == null) return;
+        for(TsDiagnostic d : diags){
+            if(d.severity == TsDiagnostic.Severity.ERROR){
+                diagnosticsPanel.setExpanded(true);
+                codeArea.jumpToDiagnostic(d.line, d.column, d.endColumn, true);
+                return;
+            }
+        }
+    }
+
+    @Override
+    public void act(float delta){
+        super.act(delta);
+        if(!visible) return;
+        // Hide popup if user scrolled or focus left codeArea
+        if(popup.isShowing()){
+            float sy = scrollPane.getVisualScrollY();
+            if((lastScrollY >= 0f && Math.abs(sy - lastScrollY) > 2f)
+                || (Core.scene != null && Core.scene.getKeyboardFocus() != codeArea && !popup.isInteracting())){
+                popup.hidePopup();
+            }
+            lastScrollY = sy;
+        }else{
+            lastScrollY = scrollPane.getVisualScrollY();
+        }
+        updateMobileImeInset();
+        long now = Time.millis();
+        if(scheduler.needsTick(now)){
+            TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
+            TsDiagnosticsEngine.CompileContext cCtx = compileCtxProv != null ? compileCtxProv.get() : TsDiagnosticsEngine.CompileContext.defaults(false, false);
+            scheduler.tick(now, aCtx, cCtx, cachedSchedulerListener);
+        }
+    }
+
+    private void refreshAutocomplete(boolean forced){
+        TsDiagnosticsEngine.AnalysisContext aCtx = analysisCtxProv != null ? analysisCtxProv.get() : TsDiagnosticsEngine.AnalysisContext.simple(false);
+        List<TsCompletionItem> items = TsCompletionEngine.complete(
+            codeArea.getText(), codeArea.getCursorPosition(), scheduler.latestFast(), aCtx, forced);
+        if(mindustry.Vars.mobile){
+            popup.hidePopup();
+            mobileCompletionBar.show(items, codeArea.getCurrentLineOneBased(), forced);
+            return;
+        }
+        if(items.isEmpty()){
+            popup.hidePopup();
+            return;
+        }
+        if(Core.scene != null && popup.parent != Core.scene.root){
+            Core.scene.add(popup);
+        }
+        if(!codeArea.getCaretStagePos(tmpCaretPos)){
+            popup.hidePopup();
+            return;
+        }
+        popup.show(items, tmpCaretPos);
+    }
+
+    private void applyDiagnostics(List<TsDiagnostic> diags){
+        codeArea.setDiagnostics(diags);
+        diagnosticsPanel.setDiagnostics(diags);
+        diagnosticStripe.setDiagnostics(diags);
+    }
+
+    private TsAssistScheduler.Listener schedulerListener(){
+        return new TsAssistScheduler.Listener(){
+            @Override
+            public void onFastReady(TsDiagnosticsEngine.FastResult result){
+                applyDiagnostics(result.diagnostics);
+                if(statusListener != null){
+                    TsDiagnosticsEngine.DeepResult deep = scheduler.latestDeep();
+                    int cnt = deep != null ? deep.instructionCount : -1;
+                    int lim = deep != null ? deep.instructionLimit : 1000;
+                    boolean over = deep != null && deep.overBudget;
+                    statusListener.onStatusUpdated(cnt, lim, over, result.errorCount, result.warningCount);
+                }
+            }
+
+            @Override
+            public void onDeepReady(TsDiagnosticsEngine.DeepResult result){
+                applyDiagnostics(result.allDiagnostics);
+                if(statusListener != null){
+                    statusListener.onStatusUpdated(result.instructionCount, result.instructionLimit,
+                        result.overBudget, result.errorCount, result.warningCount);
+                }
+            }
+        };
+    }
+
+    private arc.scene.ui.TextField createInlineFindField(){
+        class InlineFindField extends arc.scene.ui.TextField implements MobileImeBridge.Client{
+            private boolean syncingFromIme;
+
+            InlineFindField(){
+                super("", Styles.nodeField);
+                addListener(new arc.scene.event.FocusListener(){
+                    @Override
+                    public void keyboardFocusChanged(FocusEvent event, arc.scene.Element actor, boolean focused){
+                        if(!focused && MobileImeBridge.get().isAvailable()){
+                            MobileImeBridge.get().end(InlineFindField.this);
+                        }
+                    }
+                });
+                addListener(new InputListener(){
+                    @Override
+                    public boolean touchDown(InputEvent event, float x, float y, int pointer, arc.input.KeyCode button){
+                        hasInputDialog = MobileImeBridge.get().isAvailable();
+                        if(pointer == 0 && MobileImeBridge.get().isAvailable()){
+                            if(Core.scene != null) Core.scene.setKeyboardFocus(InlineFindField.this);
+                            MobileImeBridge.get().begin(InlineFindField.this);
+                        }
+                        return false;
+                    }
+                });
+            }
+
+            @Override
+            public void addInputDialog(){
+                // Disable Arc modal mobile AlertDialog for find bar as well.
+            }
+
+            @Override public String imeText(){ return getText(); }
+            @Override public int imeSelectionStart(){
+                int len = getText().length();
+                return Math.max(0, Math.min(getCursorPosition(), len));
+            }
+            @Override public int imeSelectionEnd(){
+                int len = getText().length();
+                return Math.max(0, Math.min(getCursorPosition(), len));
+            }
+            @Override public boolean imeMultiline(){ return false; }
+
+            @Override
+            public void imeUpdate(String text, int selStart, int selEnd, int compStart, int compEnd){
+                String safe = text == null ? "" : text.replace("\r", "").replace("\n", "");
+                syncingFromIme = true;
+                try{
+                    if(!safe.equals(getText())){
+                        setText(safe);
+                        runFind(safe, true);
+                    }
+                    int len = safe.length();
+                    int s0 = Math.max(0, Math.min(selStart, len));
+                    int s1 = Math.max(0, Math.min(selEnd, len));
+                    if(s0 != s1) setSelection(s0, s1);
+                    else{ clearSelection(); setCursorPosition(s1); }
+                }finally{
+                    syncingFromIme = false;
+                }
+            }
+
+            @Override
+            public void imeAction(){
+                navigateFind(Core.input.shift() ? -1 : 1);
+            }
+        }
+        InlineFindField field = new InlineFindField();
+        this.findImeClient = field;
+        return field;
+    }
+
+    private void updateMobileImeInset(){
+        if(!MobileImeBridge.get().isAvailable()) return;
+        int kbPx = MobileImeBridge.get().getKeyboardHeightPx();
+        boolean imeVisible = kbPx > 0;
+        if(imeVisible != lastImeVisible){
+            lastImeVisible = imeVisible;
+            if(onImeVisibilityChanged != null){
+                onImeVisibilityChanged.get(imeVisible);
+            }
+        }
+        float targetPad = 0f;
+        if(kbPx > 0 && Core.scene != null && Core.graphics != null){
+            float gh = Math.max(1f, Core.graphics.getHeight());
+            targetPad = kbPx * (Core.scene.getHeight() / gh);
+        }
+        if(Math.abs(targetPad - lastImeBottomPad) > 1f){
+            lastImeBottomPad = targetPad;
+            imeSpacer.invalidateHierarchy();
+            invalidateHierarchy();
+            if(targetPad > 0f){
+                codeArea.ensureCursorVisible();
+            }
+        }
+    }
+
+    /** Slim right-edge diagnostic marker stripe (Workbench Error Stripe parity). */
+    private final class DiagnosticStripe extends arc.scene.Element{
+        private List<TsDiagnostic> items = java.util.Collections.emptyList();
+
+        DiagnosticStripe(){
+            addListener(new InputListener(){
+                @Override
+                public boolean touchDown(InputEvent event, float lx, float ly, int pointer, arc.input.KeyCode button){
+                    if(items.isEmpty() || height <= 0f) return false;
+                    int total = Math.max(1, codeArea.getLineCount());
+                    float frac = 1f - Math.max(0f, Math.min(1f, ly / height));
+                    int targetLine = Math.max(1, Math.min(total, Math.round(frac * total)));
+                    TsDiagnostic best = null;
+                    int bestDist = Integer.MAX_VALUE;
+                    for(TsDiagnostic d : items){
+                        int dist = Math.abs(d.line - targetLine);
+                        if(dist < bestDist){
+                            bestDist = dist;
+                            best = d;
+                        }
+                    }
+                    if(best != null){
+                        codeArea.jumpToDiagnostic(best.line, best.column, best.endColumn, true);
+                        return true;
+                    }
+                    return false;
+                }
+            });
+        }
+
+        void setDiagnostics(List<TsDiagnostic> diags){
+            this.items = diags == null ? java.util.Collections.emptyList() : diags;
+        }
+
+        @Override
+        public void draw(){
+            if(items.isEmpty() || width <= 0f || height <= 0f) return;
+            int total = Math.max(1, codeArea.getLineCount());
+            float markH = Math.max(3f, arc.scene.ui.layout.Scl.scl(3f));
+            for(TsDiagnostic d : items){
+                float frac = Math.max(0f, Math.min(1f, (d.line - 0.5f) / total));
+                float my = y + height - frac * height - markH * 0.5f;
+                my = Math.max(y, Math.min(y + height - markH, my));
+                arc.graphics.g2d.Draw.color(d.severity == TsDiagnostic.Severity.ERROR
+                    ? mindustry.graphics.Pal.remove : mindustry.graphics.Pal.accent);
+                mindustry.gen.Tex.whiteui.draw(x, my, width, markH);
+            }
+            arc.graphics.g2d.Draw.color();
+        }
+    }
+
+    public void endMobileIme(){
+        codeArea.endMobileIme();
+        if(findImeClient != null && MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().end(findImeClient);
+        }
+        if(Core.scene != null){
+            arc.scene.Element focus = Core.scene.getKeyboardFocus();
+            if(focus == codeArea || focus == findField){
+                Core.scene.setKeyboardFocus(null);
+            }
+        }
+        if(lastImeBottomPad > 0f){
+            lastImeBottomPad = 0f;
+            imeSpacer.invalidateHierarchy();
+            invalidateHierarchy();
+        }
+    }
+
+    public float getImeSpacerHeight(){
+        return lastImeBottomPad;
+    }
+
+    public TsMobileSymbolBar getMobileSymbolBar(){
+        return mobileSymbolBar;
+    }
+
+    public boolean isFindBarOpen(){
+        return findVisible;
+    }
+
+    /** Detaches floating popup from Scene root when dialog closes. */
+    public void cleanupPopup(){
+        if(lastImeVisible){
+            lastImeVisible = false;
+            if(onImeVisibilityChanged != null) onImeVisibilityChanged.get(false);
+        }
+        endMobileIme();
+        popup.hidePopup();
+        mobileCompletionBar.hideBar();
+        popup.remove();
+    }
+}

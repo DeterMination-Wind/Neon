@@ -95,6 +95,7 @@ public final class SugarStatements{
         LAssembler.customParsers.put("asynccall", SugarStatements::parseAsyncCall);
         LAssembler.customParsers.put("await", SugarStatements::parseAwait);
         LAssembler.customParsers.put("const", SugarStatements::parseConst);
+        LAssembler.customParsers.put("comment", SugarStatements::parseComment);
         LAssembler.customParsers.put("printfmt", SugarStatements::parsePrintFmt);
 
         // Read-only compatibility for markers produced by the first development version.
@@ -319,7 +320,7 @@ public final class SugarStatements{
         public boolean collapsed;
 
         protected void linkControl(Table table){
-            table.add(new TypedJumpButton(this, () -> dest, target -> {
+            table.add(createBeginJumpButton(this, () -> dest, target -> {
                 dest = SugarCanvas.canLink(this, target) ? target : null;
                 SugarCanvas.refreshCurrent();
             }, elem)).size(30f).padRight(4f);
@@ -367,23 +368,23 @@ public final class SugarStatements{
         }
     }
 
-    private static class TypedJumpButton extends JumpButton{
-        private final BeginStatement begin;
-
-        TypedJumpButton(BeginStatement begin, arc.func.Prov<StatementElem> getter, arc.func.Cons<StatementElem> setter, StatementElem elem){
-            super(getter, setter, elem);
-            this.begin = begin;
-            curve = new StructureJumpCurve(this, getter);
-            update(() -> {
-                Color color = SugarCanvas.isValidLink(begin, getter.get()) ? Color.white : Pal.remove;
-                setColor(color);
-                getStyle().imageUpColor = color;
-            });
-        }
+    private static JumpButton createBeginJumpButton(BeginStatement begin, arc.func.Prov<StatementElem> getter,
+                                                    arc.func.Cons<StatementElem> setter, StatementElem elem){
+        JumpButton button = ClientCompat.createJumpButton(getter, setter, elem);
+        button.curve = ClientCompat.hasDynamicJumpHeight()
+            ? new DynamicStructureJumpCurve(button, getter)
+            : new StructureJumpCurve(button, getter);
+        button.update(() -> {
+            Color color = SugarCanvas.isValidLink(begin, getter.get()) ? Color.white : Pal.remove;
+            button.setColor(color);
+            button.getStyle().imageUpColor = color;
+        });
+        return button;
     }
 
+    /** Base jump curve for structured Begin blocks; avoids linking vanilla-only dynamic height APIs on Foo's Client. */
     private static class StructureJumpCurve extends JumpCurve{
-        private final arc.func.Prov<StatementElem> target;
+        protected final arc.func.Prov<StatementElem> target;
 
         StructureJumpCurve(JumpButton button, arc.func.Prov<StatementElem> target){
             super(button);
@@ -393,6 +394,13 @@ public final class SugarStatements{
         @Override
         public void draw(){
             if(target.get() == null) super.draw();
+        }
+    }
+
+    /** Vanilla Mindustry extension that also suppresses dynamic jump-height reservation when linked. */
+    private static final class DynamicStructureJumpCurve extends StructureJumpCurve{
+        DynamicStructureJumpCurve(JumpButton button, arc.func.Prov<StatementElem> target){
+            super(button, target);
         }
 
         @Override
@@ -1047,6 +1055,32 @@ public final class SugarStatements{
         }
     }
 
+    /** Pure metadata comment card: {@code comment "<text>"}.
+     *  Emits zero runtime mlog instructions; preserved in Sugar source and round-trips
+     *  with {@code // ...} (TS/C++) and {@code # ...} (Python) in Code View. */
+    public static class CommentStatement extends SugarStatement{
+        public String text = "";
+
+        @Override
+        public void build(Table table){
+            table.add(text("comment.card", "//")).color(mindustry.graphics.Pal.lightishGray).padRight(6f).self(c -> hint(c, "comment.text"));
+            TextField input = table.field(text, Styles.nodeField, v -> text = v)
+                .height(40f).pad(2f).growX().minWidth(180f).color(table.color).get();
+            input.setFilter((f, c) -> c != '\n' && c != '\r');
+            input.setMaxLength(0);
+        }
+
+        @Override public String name(){ return cardText("comment.card", "Comment"); }
+        @Override public String typeName(){ return "Comment"; }
+        @Override public String searchTerms(){ return "comment note remark // # 注释 备注"; }
+        @Override public LCategory category(){ return LCategory.io; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("comment \"").append(escapeQuoted(text == null ? "" : text)).append('"');
+        }
+    }
+
     /** Formatted print card: {@code printfmt "<template>"} with {@code {expr}} interpolations.
      *  Expands into vanilla {@code print} and expression instructions via {@link #expandToMlog(String)}. */
     public static class PrintFmtStatement extends SugarStatement{
@@ -1530,26 +1564,26 @@ public final class SugarStatements{
 
     public static LStatement parseForBegin(String[] tokens, boolean collapsed){
         ForBeginStatement result = new ForBeginStatement();
-        result.variable = tokens[1];
+        result.variable = tokenAt(tokens, 1);
         if(result.variable == null || result.variable.isEmpty()){
             throw new IllegalArgumentException("Invalid forbegin statement: missing variable");
         }
-        result.initial = optionalValue(tokens[2]);
-        result.step = optionalValue(tokens[3]);
-if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length() >= 2 && tokens[5].charAt(0) == '"'){
+        result.initial = optionalValue(tokenAt(tokens, 2));
+        result.step = optionalValue(tokenAt(tokens, 3));
+        String t4 = tokenAt(tokens, 4);
+        String t5 = tokenAt(tokens, 5);
+        String t6 = tokenAt(tokens, 6);
+        if(("expr".equals(t4) || "exprsc".equals(t4)) && t5 != null && t5.length() >= 2 && t5.charAt(0) == '"'){
             result.expressionMode = true;
-            result.shortCircuitMode = "exprsc".equals(tokens[4]);
-            result.conditionExpr = stripQuotes(tokens[5]);
-            result.destIndex = parseDestIndex(tokens[6]);
+            result.shortCircuitMode = "exprsc".equals(t4);
+            result.conditionExpr = stripQuotes(t5);
+            result.destIndex = parseDestIndex(t6);
         }else{
-            // Same guard as parseIfBegin: a null/garbage op must fail with a clean error instead
-            // of a raw valueOf NPE. LParser passes no token count, so a stale op name that is
-            // itself a valid ConditionOp is indistinguishable and parses as-is.
-            ConditionOp op = parseConditionOp(tokens[4]);
-            if(op == null) throw new IllegalArgumentException("Invalid forbegin condition operator: '" + tokens[4] + "'");
+            ConditionOp op = parseConditionOp(t4);
+            if(op == null) throw new IllegalArgumentException("Invalid forbegin condition operator: '" + t4 + "'");
             result.op = op;
-            result.compare = tokens[5];
-            result.destIndex = parseDestIndex(tokens[6]);
+            result.compare = t5;
+            result.destIndex = parseDestIndex(t6);
         }
         result.collapsed = collapsed;
         return result;
@@ -1602,26 +1636,27 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
 
     public static LStatement parseWhileBegin(String[] tokens, boolean collapsed){
         WhileBeginStatement result = new WhileBeginStatement();
-        // "whilebegin expr "<cond>" <destIndex>" — the quoted expression distinguishes it
-        // from a legacy variable literally named "expr".
-        if(("expr".equals(tokens[1]) || "exprsc".equals(tokens[1])) && tokens[2].length() >= 2 && tokens[2].charAt(0) == '"'){
+        String t1 = tokenAt(tokens, 1);
+        String t2 = tokenAt(tokens, 2);
+        String t3 = tokenAt(tokens, 3);
+        String t4 = tokenAt(tokens, 4);
+        if(("expr".equals(t1) || "exprsc".equals(t1)) && t2 != null && t2.length() >= 2 && t2.charAt(0) == '"'){
             result.expressionMode = true;
-            result.shortCircuitMode = "exprsc".equals(tokens[1]);
-            result.conditionExpr = stripQuotes(tokens[2]);
-            result.destIndex = parseDestIndex(tokens[3]);
+            result.shortCircuitMode = "exprsc".equals(t1);
+            result.conditionExpr = stripQuotes(t2);
+            result.destIndex = parseDestIndex(t3);
         }else{
-            ConditionOp parsedOp = parseConditionOp(tokens[2]);
+            ConditionOp parsedOp = parseConditionOp(t2);
             if(parsedOp != null){
-                result.value = tokens[1];
+                result.value = t1;
                 result.op = parsedOp;
-                result.compare = tokens[3];
-                result.destIndex = parseDestIndex(tokens[4]);
+                result.compare = t3;
+                result.destIndex = parseDestIndex(t4);
             }else{
-                // legacy single-value condition: "whilebegin <cond> <destIndex>"
-                result.value = tokens[1];
+                result.value = t1;
                 result.op = ConditionOp.notEqual;
                 result.compare = "false";
-                result.destIndex = parseDestIndex(tokens[2]);
+                result.destIndex = parseDestIndex(t2);
             }
         }
         result.collapsed = collapsed;
@@ -1634,8 +1669,8 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
 
     public static LStatement parseSwitchBegin(String[] tokens, boolean collapsed){
         SwitchBeginStatement result = new SwitchBeginStatement();
-        result.value = tokens[1];
-        result.destIndex = parseDestIndex(tokens[2]);
+        result.value = tokenAt(tokens, 1);
+        result.destIndex = parseDestIndex(tokenAt(tokens, 2));
         // Optional trailing mode token; absent (every save before this mode existed) stays guarded.
         if(tokens.length > 3 && "raw".equals(tokens[3])) result.rawTable = true;
         else if(tokens.length > 6 && "stride".equals(tokens[3])){
@@ -1650,7 +1685,7 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
 
     public static LStatement parseCase(String[] tokens){
         CaseStatement result = new CaseStatement();
-        result.value = tokens[1];
+        result.value = tokenAt(tokens, 1);
         return result;
     }
 
@@ -1663,18 +1698,19 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
         // "ifbegin expr \"<cond>\" <destIndex>" — require the quoted expression so an old
         // save whose variable is literally named "expr" is not silently re-parsed as an
         // expression condition (e.g. "ifbegin expr lessThan 5 4").
-        if(("expr".equals(tokens[1]) || "exprsc".equals(tokens[1])) && tokens.length > 2 && tokens[2].length() >= 2 && tokens[2].charAt(0) == '"'){
+        String t1 = tokenAt(tokens, 1), t2 = tokenAt(tokens, 2), t3 = tokenAt(tokens, 3), t4 = tokenAt(tokens, 4);
+        if(("expr".equals(t1) || "exprsc".equals(t1)) && t2.length() >= 2 && t2.charAt(0) == '"'){
             result.expressionMode = true;
-            result.shortCircuitMode = "exprsc".equals(tokens[1]);
-            result.conditionExpr = stripQuotes(tokens[2]);
-            result.destIndex = parseDestIndex(tokens[3]);
+            result.shortCircuitMode = "exprsc".equals(t1);
+            result.conditionExpr = stripQuotes(t2);
+            result.destIndex = parseDestIndex(t3);
         }else{
-            result.value = tokens[1];
-            ConditionOp op = parseConditionOp(tokens[2]);
-            if(op == null) throw new IllegalArgumentException("Invalid ifbegin condition operator: '" + tokens[2] + "'");
+            result.value = t1;
+            ConditionOp op = parseConditionOp(t2);
+            if(op == null) throw new IllegalArgumentException("Invalid ifbegin condition operator: '" + t2 + "'");
             result.op = op;
-            result.compare = tokens[3];
-            result.destIndex = parseDestIndex(tokens[4]);
+            result.compare = t3;
+            result.destIndex = parseDestIndex(t4);
         }
         result.collapsed = collapsed;
         return result;
@@ -1684,16 +1720,17 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
         ElseIfStatement result = new ElseIfStatement();
         // Same quoted-expression guard as parseIfBegin: a variable named "expr" must not
         // be silently re-parsed as an expression condition.
-        if(("expr".equals(tokens[1]) || "exprsc".equals(tokens[1])) && tokens.length > 2 && tokens[2].length() >= 2 && tokens[2].charAt(0) == '"'){
+        String t1 = tokenAt(tokens, 1), t2 = tokenAt(tokens, 2), t3 = tokenAt(tokens, 3);
+        if(("expr".equals(t1) || "exprsc".equals(t1)) && t2.length() >= 2 && t2.charAt(0) == '"'){
             result.expressionMode = true;
-            result.shortCircuitMode = "exprsc".equals(tokens[1]);
-            result.conditionExpr = stripQuotes(tokens[2]);
+            result.shortCircuitMode = "exprsc".equals(t1);
+            result.conditionExpr = stripQuotes(t2);
         }else{
-            ConditionOp op = parseConditionOp(tokens[2]);
-            if(op == null) throw new IllegalArgumentException("Invalid elif condition operator: '" + tokens[2] + "'");
-            result.value = tokens[1];
+            ConditionOp op = parseConditionOp(t2);
+            if(op == null) throw new IllegalArgumentException("Invalid elif condition operator: '" + t2 + "'");
+            result.value = t1;
             result.op = op;
-            result.compare = tokens[3];
+            result.compare = t3;
         }
         return result;
     }
@@ -1708,20 +1745,17 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
 
     public static LStatement parseFuncDef(String[] tokens, boolean collapsed){
         FuncDefStatement result = new FuncDefStatement();
-        // Empty name: the slot is written as the "~" placeholder (see FuncDefStatement.write),
-        // and an empty name is a card state the editor marks red, not a parse error.
-        result.name = optionalValue(tokens[1]);
-        result.params = optionalValue(tokens[2]);
-        // v5 shape: `funcdef <name> <params> <ret> <destIndex>`. Legacy saves only carry
-        // `funcdef <name> <params> <destIndex>`, and a destIndex is always an integer, so an
-        // integer third slot unambiguously means "no declaration, infer from the body".
-        String third = tokens[3] == null ? "" : tokens[3].trim();   // ~ is meaningful here
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.params = optionalValue(tokenAt(tokens, 2));
+        String t3 = tokenAt(tokens, 3);
+        String t4 = tokenAt(tokens, 4);
+        String third = t3 == null ? "" : t3.trim();
         if(isIntegerToken(third)){
             result.returns = "";
-            result.destIndex = parseDestIndex(tokens[3]);
+            result.destIndex = parseDestIndex(t3);
         }else{
             result.returns = parseReturns(third);
-            result.destIndex = parseDestIndex(tokens[4]);
+            result.destIndex = parseDestIndex(t4);
         }
         result.collapsed = collapsed;
         return result;
@@ -1776,18 +1810,18 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
 
     public static LStatement parseFuncCall(String[] tokens){
         FuncCallStatement result = new FuncCallStatement();
-        result.name = tokens[1];
+        result.name = tokenAt(tokens, 1);
         if(result.name == null || result.name.isEmpty()){
             throw new IllegalArgumentException("Invalid funccall statement: missing function name");
         }
-        result.args = unescapeQuoted(stripQuotes(tokens[2]));
-        result.result = optionalValue(tokens[3]);
+        result.args = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
+        result.result = optionalValue(tokenAt(tokens, 3));
         return result;
     }
 
     public static LStatement parseReturn(String[] tokens){
         ReturnStatement result = new ReturnStatement();
-        result.expr = unescapeQuoted(stripQuotes(tokens[1]));
+        result.expr = unescapeQuoted(stripQuotes(tokenAt(tokens, 1)));
         return result;
     }
 
@@ -1801,8 +1835,8 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
      */
     public static LStatement parseSpan(String[] tokens){
         SpanStatement result = new SpanStatement();
-        result.name = optionalValue(tokens[1]);
-        result.expr = unescapeQuoted(stripQuotes(tokens[2]));
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.expr = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
         return result;
     }
 
@@ -1887,26 +1921,26 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
 
     public static LStatement parseArray(String[] tokens){
         ArrayStatement result = new ArrayStatement();
-        result.array = optionalValue(tokens[1]);
-        result.memory = optionalValue(tokens[2]);
-        result.base = optionalValue(tokens[3]);
-        result.size = optionalValue(tokens[4]);
+        result.array = optionalValue(tokenAt(tokens, 1));
+        result.memory = optionalValue(tokenAt(tokens, 2));
+        result.base = optionalValue(tokenAt(tokens, 3));
+        result.size = optionalValue(tokenAt(tokens, 4));
         return result;
     }
 
     public static LStatement parseMatrix(String[] tokens){
         MatrixStatement result = new MatrixStatement();
-        result.matrix = optionalValue(tokens[1]);
-        result.memory = optionalValue(tokens[2]);
-        result.base = optionalValue(tokens[3]);
-        result.rows = optionalValue(tokens[4]);
-        result.cols = optionalValue(tokens[5]);
+        result.matrix = optionalValue(tokenAt(tokens, 1));
+        result.memory = optionalValue(tokenAt(tokens, 2));
+        result.base = optionalValue(tokenAt(tokens, 3));
+        result.rows = optionalValue(tokenAt(tokens, 4));
+        result.cols = optionalValue(tokenAt(tokens, 5));
         return result;
     }
 
     public static LStatement parseArrayInit(String[] tokens){
         ArrayInitStatement result = new ArrayInitStatement();
-        result.array = optionalValue(tokens[1]);
+        result.array = optionalValue(tokenAt(tokens, 1));
         for(int i = 0; i < result.values.length; i++){
             // 自定义解析器拿不到本行的 token 数量（LParser 复用静态 token 数组），
             // 超出本行的槽位读到的可能是残留值；卡片写盘时总是补满 8 个槽位，
@@ -1920,6 +1954,12 @@ if(("expr".equals(tokens[4]) || "exprsc".equals(tokens[4])) && tokens[5].length(
         ConstStatement result = new ConstStatement();
         result.name = tokens.length > 1 ? optionalValue(tokens[1]) : "";
         result.value = tokens.length > 2 ? optionalValue(tokens[2]) : "";
+        return result;
+    }
+
+    public static LStatement parseComment(String[] tokens){
+        CommentStatement result = new CommentStatement();
+        result.text = tokens != null && tokens.length > 1 ? unescapeQuoted(stripQuotes(tokens[1])) : "";
         return result;
     }
 

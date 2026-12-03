@@ -45,10 +45,11 @@ dependencies{
         // jitpack's Mindustry pom pulls in arc-core/arcnet. The v159 pom points at an orphan
         // arc commit (6aee8e7686) that can no longer be built, and Neon pins its runtime
         // baseline anyway, so the arc transitive dependencies stay excluded and come from
-        // tools/deps/ (arc-core + arcnet at the baseline's archash). Keep both parts.
+        // tools/deps/ (arc-core + arcnet + freetype at the baseline's archash). Keep all parts.
         def bundledArcClasspath = [
             new File(rootDir, "tools/deps/arc-core.jar"),
-            new File(rootDir, "tools/deps/arcnet.jar")
+            new File(rootDir, "tools/deps/arcnet.jar"),
+            new File(rootDir, "tools/deps/freetype.jar")
         ].findAll{ it.exists() }
         compileOnly("com.github.Anuken.Mindustry:core:$mindustryVersion"){
             exclude group: "com.github.Anuken.Arc"

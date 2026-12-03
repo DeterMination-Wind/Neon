@@ -60,6 +60,13 @@ public final class TutorialCatalog{
     static{
         Map<String, GuideEntry> entries = new LinkedHashMap<>();
 
+        register(entries, "codeview", "code-view.md",
+            "set sum 0\n"
+            + "forbegin i 0 1 lessThan 5 3\n"
+            + "op add sum sum i\n"
+            + "blockend\n"
+            + "printfmt \"sum={sum}\"\n"
+            + "printflush message1");
         register(entries, "expr", "README.md",
             "hp = @unit.@health\n"
                 + "ratio = hp / @unit.@maxHealth\n"
@@ -118,7 +125,12 @@ public final class TutorialCatalog{
                 + "buf[100] = 42\n"
                 + "v = buf[100]");
 
-        register(entries, "unit", "unit-control.md",
+        register(entries, "multithread", "multithread.md",
+            "workers pool \"processor1 + processor2\" ~\n"
+                + "pforbegin i 0 8 pool 3\n"
+                + "    set a i\n"
+                + "blockend");
+                register(entries, "unit", "unit-control.md",
             "unitfor 4 @flare u -1\n"
                 + "    ucontrol move @thisx @thisy 0 0 0\n"
                 + "blockend");
@@ -234,7 +246,12 @@ public final class TutorialCatalog{
         types.put("funccall", "func");
         types.put("return", "func");
         types.put("span", "span");
-        types.put("unitbind", "unit");
+        
+        for(String k : new String[]{"workers", "shared", "workerbegin", "parallelforbegin", "offloaddef", "asynccall", "await"}) types.put(k, "multithread");
+        types.put("const", "expr");
+        types.put("comment", "codeview");
+        types.put("printfmt", "expr");
+types.put("unitbind", "unit");
         types.put("unitnext", "unit");
         types.put("unitfor", "unit");
         types.put("unitfree", "unit");

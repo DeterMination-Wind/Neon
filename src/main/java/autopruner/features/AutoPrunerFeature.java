@@ -18,6 +18,8 @@ import mindustry.gen.Building;
 import mindustry.gen.Groups;
 import mindustry.ui.dialogs.SettingsMenuDialog;
 import mindustry.world.blocks.power.BeamNode;
+import mindustry.world.blocks.power.LongPowerNode;
+import mindustry.world.blocks.power.PowerDiode;
 import mindustry.world.blocks.power.PowerNode;
 import mindustry.world.blocks.storage.CoreBlock;
 
@@ -122,8 +124,8 @@ public class AutoPrunerFeature {
     private static void registerKeybinds() {
         if (keybindsRegistered) return;
         keybindsRegistered = true;
-        pruneNodesKey = KeyBind.add("ap-prune-nodes", KeyCode.j, "autopruner");
-        removeByTimeKey = KeyBind.add("ap-remove-by-time", KeyCode.k, "autopruner");
+        pruneNodesKey = KeyBind.add("ap-prune-nodes", KeyCode.unset, "autopruner");
+        removeByTimeKey = KeyBind.add("ap-remove-by-time", KeyCode.unset, "autopruner");
     }
 
     private static void refreshSettings() {
@@ -143,11 +145,11 @@ public class AutoPrunerFeature {
         if (!player.isBuilder()) return;
         if (isInputBlocked()) return;
 
-        if (pruneNodeEnabled && pruneNodesKey != null && Core.input.keyTap(pruneNodesKey)) {
+        if (pruneNodeEnabled && pruneNodesKey != null && pruneNodesKey.value.key != KeyCode.unset && Core.input.keyTap(pruneNodesKey)) {
             runPruneRedundantPowerNodes();
         }
 
-        if (recentRemoveEnabled && removeByTimeKey != null && Core.input.keyTap(removeByTimeKey)) {
+        if (recentRemoveEnabled && removeByTimeKey != null && removeByTimeKey.value.key != KeyCode.unset && Core.input.keyTap(removeByTimeKey)) {
             runRemoveByTimeRule();
         }
     }
@@ -216,11 +218,16 @@ public class AutoPrunerFeature {
 
         Seq<Building> builds = new Seq<>();
         LongMap<Integer> indices = new LongMap<>();
+        IntSet diodeProtected = new IntSet();
 
         world.tiles.eachTile(tile -> {
             if (tile == null || !tile.isCenter() || tile.build == null) return;
             Building build = tile.build;
-            if (!build.isValid() || build.power == null) return;
+            if (!build.isValid()) return;
+            if (build.block instanceof PowerDiode) {
+                protectPowerDiodeAndNeighbors(build, diodeProtected);
+            }
+            if (build.power == null) return;
             if (indices.containsKey(build.pos())) return;
             indices.put(build.pos(), builds.size);
             builds.add(build);
@@ -256,7 +263,8 @@ public class AutoPrunerFeature {
         boolean anyCandidate = false;
 
         for (int i = 0; i < count; i++) {
-            if (isPrunablePowerNode(builds.get(i))) {
+            Building build = builds.get(i);
+            if (!diodeProtected.contains(build.pos()) && isPrunablePowerNode(build)) {
                 removable[i] = true;
                 anyCandidate = true;
             }
@@ -319,9 +327,42 @@ public class AutoPrunerFeature {
      * 豁免条件用「只发电、不耗电」（outputsPower && !consumesPower），这样 E 星的 beam-node / beam-tower
      * 虽然带储能（outputsPower 与 consumesPower 都是 true）仍然会被当成可削节点。
      */
+    /**
+     * 将电力二极管本体及其前后/相邻供电节点纳入保护集合，防止单向备电隔离网被剪断。
+     */
+    private static void protectPowerDiodeAndNeighbors(Building diode, IntSet protectedPositions) {
+        if (diode == null || !diode.isValid()) return;
+        protectedPositions.add(diode.pos());
+        Building front = diode.front();
+        if (front != null && front.isValid() && front.power != null) {
+            protectedPositions.add(front.pos());
+        }
+        Building back = diode.back();
+        if (back != null && back.isValid() && back.power != null) {
+            protectedPositions.add(back.pos());
+        }
+        if (diode.proximity != null) {
+            for (int i = 0; i < diode.proximity.size; i++) {
+                Building adj = diode.proximity.get(i);
+                if (adj != null && adj.isValid() && adj.power != null) {
+                    protectedPositions.add(adj.pos());
+                }
+            }
+        }
+    }
+
+    /**
+     * 仅允许拆除纯粹的输电节点类型（PowerNode / LongPowerNode / BeamNode 精确类），
+     * 排除大型内容 Mod 带特殊功能的自定义子类、含物品/液体存储或发电能力的节点。
+     */
     private static boolean isPrunablePowerNode(Building build) {
         if (build == null || !build.isValid() || build.block == null) return false;
-        if (!(build.block instanceof PowerNode) && !(build.block instanceof BeamNode)) return false;
+        Class<?> blockClass = build.block.getClass();
+        Class<?> effectiveClass = blockClass.isAnonymousClass() ? blockClass.getSuperclass() : blockClass;
+        if (effectiveClass != PowerNode.class && effectiveClass != LongPowerNode.class && effectiveClass != BeamNode.class) {
+            return false;
+        }
+        if (build.block.hasItems || build.block.hasLiquids) return false;
         if (build.block.outputsPower && !build.block.consumesPower) return false;
         if (build.getPowerProduction() > 0f) return false;
         if (isProtectedBuilding(build)) return false;
@@ -450,7 +491,7 @@ public class AutoPrunerFeature {
 
     private static boolean isProtectedBuilding(Building build) {
         if (!protectCore || build == null || build.tile == null || build.block == null) return false;
-        if (build.block instanceof CoreBlock) return true;
+        if (build.block instanceof CoreBlock || build.block instanceof PowerDiode) return true;
         if (build.block.privileged) return true;
         return !build.tile.breakable() || !build.block.canBreak(build.tile);
     }

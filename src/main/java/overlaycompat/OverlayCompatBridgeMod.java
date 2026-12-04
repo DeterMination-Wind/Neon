@@ -135,8 +135,8 @@ public class OverlayCompatBridgeMod extends Mod {
 
     private void ensureKeybind() {
         if (overlayBind != null) return;
-        overlayBind = KeyBind.add("overlayUI", KeyCode.z, "mindustryX");
-        Log.info("[OverlayCompatBridge] keybind registered: overlayUI default=Z category=mindustryX");
+        overlayBind = KeyBind.add("overlayUI", KeyCode.f7, "mindustryX");
+        Log.info("[OverlayCompatBridge] keybind registered: overlayUI default=F7 category=mindustryX");
     }
 
     private void update() {

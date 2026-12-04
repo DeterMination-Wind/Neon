@@ -1,5 +1,6 @@
 package pinyinsearchsupport;
 
+import arc.Core;
 import arc.Events;
 import arc.util.Log;
 import arc.util.Timer;
@@ -9,6 +10,7 @@ import mindustry.mod.Mod;
 import mindustry.ui.dialogs.SettingsMenuDialog;
 import pinyinsearchsupport.ui.FieldDispatcher;
 
+import java.util.Locale;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static mindustry.Vars.headless;
@@ -50,7 +52,31 @@ public class PinyinSearchSupportMod extends Mod{
         });
     }
 
+    public static boolean isChineseLocale(){
+        Locale locale = Core.bundle != null ? Core.bundle.getLocale() : null;
+        if(locale == null && Core.settings != null){
+            String setting = Core.settings.getString("locale", "");
+            if(setting != null && !setting.isEmpty() && !"default".equalsIgnoreCase(setting)){
+                return setting.toLowerCase(Locale.ROOT).startsWith("zh");
+            }
+            locale = Locale.getDefault();
+        }
+        if(locale == null) return false;
+        String lang = locale.getLanguage();
+        return lang != null && lang.toLowerCase(Locale.ROOT).startsWith("zh");
+    }
+
+    public static boolean isEffectivelyEnabled(){
+        if(Core.settings == null && Core.bundle == null) return true;
+        boolean defaultEnabled = isChineseLocale();
+        if(Core.settings != null && Core.settings.has(keyEnabled)){
+            return Core.settings.getBool(keyEnabled, defaultEnabled);
+        }
+        return defaultEnabled;
+    }
+
     private void safeScan(){
+        if(!isEffectivelyEnabled() && !dispatcher.hasTrackedFields()) return;
         try{
             dispatcher.scan();
         }catch(Throwable t){
@@ -68,7 +94,7 @@ public class PinyinSearchSupportMod extends Mod{
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
             if(table == null) return;
             try{
-                table.checkPref(keyEnabled, true);
+                table.checkPref(keyEnabled, isChineseLocale());
                 table.checkPref(keyFuzzy, true);
                 table.checkPref(keyInitials, true);
                 table.checkPref(keyHeteronym, true);

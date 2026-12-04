@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 /**
@@ -33,6 +34,8 @@ import java.util.function.Supplier;
  * PostHog. Player UUIDs are hashed locally; the raw identifier is never uploaded or persisted.
  */
 final class PostHogUsageReporter{
+    static final String keyTelemetryEnabled = "neon-telemetry-enabled";
+
     private static final String logTag = "[Neon/PostHog]";
     private static final String apiKey = "phc_ry3vePCjmUFcy9oQ765tTDA2FagUXVrMcw3DWPsVCkn9";
     private static final String endpoint = "https://us.i.posthog.com/i/v0/e/";
@@ -43,12 +46,14 @@ final class PostHogUsageReporter{
     /** Prefix marking a distinct id that is already a local SHA-256 digest. */
     private static final String hashedIdPrefix = "sha256:";
     private static final int minFlushMinutes = 2;
+    private static final int disposeHttpTimeoutMs = 1200;
+    private static final int shutdownHttpTimeoutMs = 1500;
 
     private final Class<? extends Mod> modType;
     private final Supplier<Map<String, Boolean>> submodStateSupplier;
 
     private boolean installed;
-    private boolean flushed;
+    private final AtomicBoolean flushed = new AtomicBoolean(false);
     private double inGameSeconds;
     private Thread shutdownHook;
     private PlayerIdResolution cachedIdResolution;
@@ -62,15 +67,24 @@ final class PostHogUsageReporter{
         this.submodStateSupplier = submodStateSupplier == null ? Collections::emptyMap : submodStateSupplier;
     }
 
+    static boolean isTelemetryEnabled(){
+        return Core.settings == null || Core.settings.getBool(keyTelemetryEnabled, true);
+    }
+
     void onClientLoad(){
         if(installed || Vars.headless) return;
         installed = true;
 
+        Core.settings.defaults(keyTelemetryEnabled, true);
         Core.settings.defaults(keyPendingMinutes, 0);
         Core.settings.defaults(keyStablePlayerId, "");
+        if(!isTelemetryEnabled()){
+            Log.info(logTag + " disabled by " + keyTelemetryEnabled + "=false; skipping telemetry and shutdown hook.");
+            return;
+        }
         Log.info(logTag + " initialized. thresholdMinutes=" + minFlushMinutes + ", pendingMinutes=" + Math.max(0, Core.settings.getInt(keyPendingMinutes, 0)));
         Events.run(EventType.Trigger.update, this::onUpdate);
-        Events.on(EventType.DisposeEvent.class, e -> flush("dispose-event"));
+        Events.on(EventType.DisposeEvent.class, e -> flush("dispose-event", true));
         installShutdownHook();
 
         cachedIdResolution = resolvePlayerId();
@@ -78,22 +92,22 @@ final class PostHogUsageReporter{
     }
 
     private void onUpdate(){
-        if(flushed) return;
+        if(flushed.get() || !isTelemetryEnabled()) return;
         if(Vars.state != null && Vars.state.isGame()){
             inGameSeconds += Time.delta / 60.0;
         }
     }
 
-    private void flush(String source){
-        if(flushed || Vars.headless) return;
-        flushed = true;
+    private void flush(String source, boolean asyncUpload){
+        if(Vars.headless || !isTelemetryEnabled()) return;
+        if(!flushed.compareAndSet(false, true)) return;
 
         int sessionMinutes = Math.max(0, (int)(inGameSeconds / 60.0));
         int pendingMinutes = Math.max(0, Core.settings.getInt(keyPendingMinutes, 0));
         int nextPending = pendingMinutes + sessionMinutes;
         Log.info(logTag + " flush start. source=" + source + ", sessionMinutes=" + sessionMinutes + ", pendingBefore=" + pendingMinutes + ", pendingAfter=" + nextPending);
 
-        // Persist first so short sessions and failed requests roll into next launch.
+        // Persist first so short sessions, early JVM exit, and failed requests roll into next launch.
         persistPendingMinutes(nextPending);
         if(nextPending < minFlushMinutes){
             Log.info(logTag + " skip upload: pendingAfter=" + nextPending + " < threshold=" + minFlushMinutes);
@@ -102,22 +116,36 @@ final class PostHogUsageReporter{
 
         ModMeta meta = resolveModMeta();
         String gameVersion = normalize(Version.buildString(), "unknown");
-        PlayerIdResolution idResolution = cachedIdResolution;
+        PlayerIdResolution idResolution = cachedIdResolution != null ? cachedIdResolution : new PlayerIdResolution("", "none");
         String distinctId = normalize(idResolution.playerId, "unknown");
-        String playerName = normalize(resolvePlayerName(), "unknown");
         String timestamp = utcTimestamp();
         Map<String, Boolean> submods = resolveSubmodStates();
-        Log.info(logTag + " send prepared. distinct_id=" + distinctId + ", player_id=" + distinctId + ", player_id_source=" + idResolution.source + ", player_name=" + playerName + ", game_version=" + gameVersion + ", mod_version=" + meta.modVersion + ", usage_minutes=" + nextPending);
+        Log.info(logTag + " send prepared. distinct_id=" + distinctId + ", player_id=" + distinctId + ", player_id_source=" + idResolution.source + ", game_version=" + gameVersion + ", mod_version=" + meta.modVersion + ", usage_minutes=" + nextPending);
 
-        if(sendUsage(distinctId, playerName, gameVersion, meta.modVersion, nextPending, timestamp, submods)){
-            persistPendingMinutes(0);
-            Log.info(logTag + " upload success. pending reset to 0.");
+        int timeoutMs = asyncUpload ? disposeHttpTimeoutMs : shutdownHttpTimeoutMs;
+        Runnable uploadTask = () -> {
+            if(sendUsage(distinctId, gameVersion, meta.modVersion, nextPending, timestamp, submods, timeoutMs)){
+                persistPendingMinutes(0);
+                Log.info(logTag + " upload success. pending reset to 0.");
+            }else{
+                Log.warn(logTag + " upload failed. keep pendingMinutes=" + nextPending + " for next run.");
+            }
+        };
+
+        if(asyncUpload){
+            Thread uploader = new Thread(uploadTask, "neon-posthog-dispose-upload");
+            uploader.setDaemon(true);
+            try{
+                uploader.start();
+            }catch(Throwable t){
+                Log.warn(logTag + " failed to start async upload thread; keeping pendingMinutes=" + nextPending, t);
+            }
         }else{
-            Log.warn(logTag + " upload failed. keep pendingMinutes=" + nextPending + " for next run.");
+            uploadTask.run();
         }
     }
 
-    private boolean sendUsage(String distinctId, String playerName, String gameVersion, String modVersion, int usageMinutes, String timestamp, Map<String, Boolean> submods){
+    private boolean sendUsage(String distinctId, String gameVersion, String modVersion, int usageMinutes, String timestamp, Map<String, Boolean> submods, int timeoutMs){
         HttpURLConnection conn = null;
         try{
             String json = "{"
@@ -127,7 +155,6 @@ final class PostHogUsageReporter{
             + "\"timestamp\":\"" + escapeJson(timestamp) + "\","
             + "\"properties\":{"
             + "\"player_id\":\"" + escapeJson(distinctId) + "\","
-            + "\"player_name\":\"" + escapeJson(playerName) + "\","
             + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
             + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
             + "\"usage_minutes\":" + usageMinutes + ","
@@ -136,8 +163,8 @@ final class PostHogUsageReporter{
 
             conn = (HttpURLConnection)new URL(endpoint).openConnection();
             conn.setRequestMethod("POST");
-            conn.setConnectTimeout(2500);
-            conn.setReadTimeout(2500);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
             conn.setDoOutput(true);
 
@@ -185,7 +212,7 @@ final class PostHogUsageReporter{
         if(shutdownHook != null) return;
         shutdownHook = new Thread(() -> {
             try{
-                flush("shutdown-hook");
+                flush("shutdown-hook", false);
             }catch(Throwable t){
                 Log.warn(logTag + " shutdown hook flush exception", t);
             }
@@ -255,11 +282,6 @@ final class PostHogUsageReporter{
             out.append(Character.forDigit(v >>> 4, 16)).append(Character.forDigit(v & 0x0F, 16));
         }
         return out.toString();
-    }
-
-    private static String resolvePlayerName(){
-        if(Vars.player == null || Vars.player.name == null) return "";
-        return Vars.player.name;
     }
 
     private static boolean isOnlineUuid(String value){

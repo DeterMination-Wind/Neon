@@ -8,6 +8,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Android inline IME bridge modeled directly on Workbench's {@code AndroidTextInputBridge}:
@@ -18,7 +19,7 @@ import java.lang.reflect.Proxy;
  * and passes D8 desugaring and {@code CrossLoaderAccessTest} without extra dependencies.</p>
  */
 final class AndroidImeBridge implements MobileImeBridge.Backend{
-    // Android InputType / EditorInfo / InputMethodManager constants
+    // Android InputType / EditorInfo / InputMethodManager / Configuration constants
     private static final int TYPE_CLASS_TEXT = 0x00000001;
     private static final int TYPE_TEXT_FLAG_MULTI_LINE = 0x00020000;
     private static final int IME_ACTION_NONE = 0x00000001;
@@ -27,6 +28,8 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private static final int IME_FLAG_NO_FULLSCREEN = 0x02000000;
     private static final int SHOW_IMPLICIT = 0x00000001;
     private static final int ANDROID_R_ID_CONTENT = 0x01020002;
+    private static final int KEYBOARD_NOKEYS = 1;
+    private static final int HARDKEYBOARDHIDDEN_NO = 1;
     private static final long HIDE_DELAY_MS = 120L;
 
     private final boolean available;
@@ -42,7 +45,11 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private Constructor<?> cRect;
     private Field fRectBottom;
     private Field fInsetsBottom;
+    private Field fConfigKeyboard;
+    private Field fConfigHardKeyboardHidden;
     private Method mRunOnUiThread;
+    private Method mContextGetResources;
+    private Method mResourcesGetConfiguration;
     private Method mHandlerRemoveCallbacks;
     private Method mHandlerPostDelayed;
     private Method mViewRequestFocus;
@@ -94,6 +101,18 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private volatile int keyboardHeightPx;
     private volatile long lastKeyboardDismissMillis;
 
+    // Coalesces high-frequency TextWatcher updates into at most one queued GL-thread flush.
+    private final AtomicReference<Snapshot> pendingPush = new AtomicReference<>();
+    private final Runnable drainPendingPush = new Runnable(){
+        @Override
+        public void run(){
+            Snapshot snap = pendingPush.getAndSet(null);
+            if(snap != null && snap.client != null){
+                snap.client.imeUpdate(snap.text, snap.selStart, snap.selEnd, snap.compStart, snap.compEnd);
+            }
+        }
+    };
+
     private final Runnable hideLater = new Runnable(){
         @Override
         public void run(){
@@ -116,7 +135,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private final Runnable ensureShownRetry = new Runnable(){
         @Override
         public void run(){
-            if(target == null || proxyEditText == null) return;
+            if(target == null || proxyEditText == null || isHardwareKeyboardActive()) return;
             try{
                 boolean active = (Boolean)mImmIsActive.invoke(imm, proxyEditText);
                 if(!active){
@@ -180,6 +199,21 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         this.imm = mGetSystemService.invoke(activity, "input_method");
         if(this.imm == null){
             return false;
+        }
+
+        // Optional hardware keyboard detection via Resources.getConfiguration()
+        try{
+            Class<?> resourcesCls = Class.forName("android.content.res.Resources");
+            Class<?> configCls = Class.forName("android.content.res.Configuration");
+            this.mContextGetResources = contextCls.getMethod("getResources");
+            this.mResourcesGetConfiguration = resourcesCls.getMethod("getConfiguration");
+            this.fConfigKeyboard = configCls.getField("keyboard");
+            this.fConfigHardKeyboardHidden = configCls.getField("hardKeyboardHidden");
+        }catch(Throwable ignored){
+            this.mContextGetResources = null;
+            this.mResourcesGetConfiguration = null;
+            this.fConfigKeyboard = null;
+            this.fConfigHardKeyboardHidden = null;
         }
 
         Object mainLooper = looperCls.getMethod("getMainLooper").invoke(null);
@@ -250,6 +284,9 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             new InvocationHandler(){
                 @Override
                 public Object invoke(Object proxy, Method method, Object[] args){
+                    if(method.getDeclaringClass() == Object.class){
+                        return handleObjectMethod(proxy, method, args, "AndroidImeBridge.TextWatcher");
+                    }
                     if("afterTextChanged".equals(method.getName())){
                         pushFromProxy();
                     }
@@ -264,6 +301,9 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             new InvocationHandler(){
                 @Override
                 public Object invoke(Object proxy, Method method, Object[] args){
+                    if(method.getDeclaringClass() == Object.class){
+                        return handleObjectMethod(proxy, method, args, "AndroidImeBridge.OnEditorActionListener");
+                    }
                     if(!"onEditorAction".equals(method.getName())){
                         return false;
                     }
@@ -295,6 +335,9 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             new InvocationHandler(){
                 @Override
                 public Object invoke(Object proxy, Method method, Object[] args){
+                    if(method.getDeclaringClass() == Object.class){
+                        return handleObjectMethod(proxy, method, args, "AndroidImeBridge.OnGlobalLayoutListener");
+                    }
                     if("onGlobalLayout".equals(method.getName())){
                         updateKeyboardHeightOnUiThread();
                     }
@@ -305,6 +348,38 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
 
         runOnUi(this::ensureInstalledOnUiThread);
         return true;
+    }
+
+    private static Object handleObjectMethod(Object proxy, Method method, Object[] args, String tag){
+        String name = method.getName();
+        if("equals".equals(name)){
+            return args != null && args.length == 1 && proxy == args[0];
+        }
+        if("hashCode".equals(name)){
+            return System.identityHashCode(proxy);
+        }
+        if("toString".equals(name)){
+            return tag + "@" + Integer.toHexString(System.identityHashCode(proxy));
+        }
+        return null;
+    }
+
+    private boolean isHardwareKeyboardActive(){
+        if(activity == null || mContextGetResources == null || mResourcesGetConfiguration == null
+            || fConfigKeyboard == null || fConfigHardKeyboardHidden == null){
+            return false;
+        }
+        try{
+            Object res = mContextGetResources.invoke(activity);
+            if(res == null) return false;
+            Object cfg = mResourcesGetConfiguration.invoke(res);
+            if(cfg == null) return false;
+            int keyboard = fConfigKeyboard.getInt(cfg);
+            int hardHidden = fConfigHardKeyboardHidden.getInt(cfg);
+            return keyboard != KEYBOARD_NOKEYS && hardHidden == HARDKEYBOARDHIDDEN_NO;
+        }catch(Throwable ignored){
+            return false;
+        }
     }
 
     private void ensureInstalledOnUiThread(){
@@ -349,6 +424,12 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             try{
                 mHandlerRemoveCallbacks.invoke(uiHandler, hideLater);
                 mHandlerRemoveCallbacks.invoke(uiHandler, ensureShownRetry);
+                // When a physical/external keyboard is active, let GLSurfaceView keep focus
+                // instead of stealing it to the hidden EditText or forcing the soft IME up.
+                if(isHardwareKeyboardActive()){
+                    target = null;
+                    return;
+                }
                 target = client;
                 applySnapshot(snap);
                 mViewRequestFocus.invoke(proxyEditText);
@@ -408,6 +489,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
         runOnUi(() -> {
             final MobileImeBridge.Client prev = target;
             target = null;
+            pendingPush.set(null);
             lastKeyboardDismissMillis = System.currentTimeMillis();
             try{
                 mHandlerRemoveCallbacks.invoke(uiHandler, ensureShownRetry);
@@ -454,7 +536,7 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     private void pushFromProxy(){
         if(suppress) return;
         final MobileImeBridge.Client current = target;
-        if(current == null || proxyEditText == null) return;
+        if(current == null || proxyEditText == null || Core.app == null) return;
         try{
             Object editable = mTextViewGetText.invoke(proxyEditText);
             if(editable == null) return;
@@ -470,10 +552,9 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
             }
             final int s0 = Math.max(0, Math.min(selStart, selEnd));
             final int s1 = Math.max(0, Math.max(selStart, selEnd));
-            final int c0 = compStart;
-            final int c1 = compEnd;
-            if(Core.app != null){
-                Core.app.post(() -> current.imeUpdate(text, s0, s1, c0, c1));
+            Snapshot next = Snapshot.forPush(current, text, s0, s1, compStart, compEnd);
+            if(pendingPush.getAndSet(next) == null){
+                Core.app.post(drainPendingPush);
             }
         }catch(Throwable t){
             Log.warn("[LogicSugar] AndroidImeBridge push failed: @", t);
@@ -563,20 +644,31 @@ final class AndroidImeBridge implements MobileImeBridge.Backend{
     }
 
     private static final class Snapshot{
+        final MobileImeBridge.Client client;
         final String text;
         final int selStart;
         final int selEnd;
+        final int compStart;
+        final int compEnd;
         final boolean multiline;
 
-        Snapshot(String text, int selStart, int selEnd, boolean multiline){
+        Snapshot(MobileImeBridge.Client client, String text, int selStart, int selEnd,
+                 int compStart, int compEnd, boolean multiline){
+            this.client = client;
             this.text = text == null ? "" : text;
             this.selStart = selStart;
             this.selEnd = selEnd;
+            this.compStart = compStart;
+            this.compEnd = compEnd;
             this.multiline = multiline;
         }
 
         static Snapshot of(MobileImeBridge.Client c){
-            return new Snapshot(c.imeText(), c.imeSelectionStart(), c.imeSelectionEnd(), c.imeMultiline());
+            return new Snapshot(c, c.imeText(), c.imeSelectionStart(), c.imeSelectionEnd(), -1, -1, c.imeMultiline());
+        }
+
+        static Snapshot forPush(MobileImeBridge.Client c, String text, int selStart, int selEnd, int compStart, int compEnd){
+            return new Snapshot(c, text, selStart, selEnd, compStart, compEnd, false);
         }
     }
 }

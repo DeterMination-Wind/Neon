@@ -1,6 +1,7 @@
 package bektools.ui;
 
 import arc.Core;
+import arc.input.KeyCode;
 import arc.math.Mathf;
 import arc.scene.event.Touchable;
 import arc.scene.ui.Button;
@@ -225,6 +226,16 @@ public class NeonSettingsWorkbench extends Table{
         syncSafeAreaMargins();
         pollExternalSwitchChanges();
         checkResponsiveResize();
+    }
+
+    boolean handleNarrowBackKey(KeyCode keycode){
+        if(keycode != KeyCode.back && keycode != KeyCode.escape) return false;
+        if(!wideMode && activeTab != NeonSettingsTab.OVERVIEW && narrowPage == NarrowPage.DETAIL){
+            narrowPage = NarrowPage.LIST;
+            rebuildWorkspace(false);
+            return true;
+        }
+        return false;
     }
 
     private void syncSafeAreaMargins(){

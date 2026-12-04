@@ -5,6 +5,7 @@ import arc.Events;
 import arc.func.Cons;
 import arc.struct.ObjectMap;
 import arc.util.Log;
+import arc.util.Time;
 import mindustry.Vars;
 import mindustry.game.EventType;
 import mindustry.game.MapObjectives.MapObjective;
@@ -13,7 +14,10 @@ import mindustry.game.MapObjectives.ShapeTextMarker;
 import mindustry.game.MapObjectives.TextMarker;
 
 public final class MarkerTranslator{
+    private static final long[] retryBackoffMillis = {5_000L, 15_000L, 60_000L};
+    private static final int maxRetryAttempts = retryBackoffMillis.length;
     private static final ObjectMap<String, Object> inFlightRequests = new ObjectMap<>();
+    private static final ObjectMap<String, RetryState> retryStates = new ObjectMap<>();
     private static final ObjectMap<ObjectiveMarker, String> originalTexts = new ObjectMap<>();
     private static boolean installed;
 
@@ -50,8 +54,14 @@ public final class MarkerTranslator{
             }
         });
 
-        Events.on(EventType.WorldLoadEvent.class, e -> originalTexts.clear());
-        Events.on(EventType.ResetEvent.class, e -> originalTexts.clear());
+        Events.on(EventType.WorldLoadEvent.class, e -> {
+            originalTexts.clear();
+            retryStates.clear();
+        });
+        Events.on(EventType.ResetEvent.class, e -> {
+            originalTexts.clear();
+            retryStates.clear();
+        });
     }
 
     public static boolean shouldTranslate(String text){
@@ -74,18 +84,41 @@ public final class MarkerTranslator{
         }
 
         String requestKey = server + "|" + cacheSource + "|" + target + "|" + sourceText;
-        if(inFlightRequests.containsKey(requestKey)) return;
+        if(inFlightRequests.containsKey(requestKey) || !canAttempt(requestKey)) return;
 
         inFlightRequests.put(requestKey, Boolean.TRUE);
         MarkerTranslationService.translate(sourceText, target, translated -> {
             inFlightRequests.remove(requestKey);
+            retryStates.remove(requestKey);
             TranslatorCache.putTranslation(server, cacheSource, target, sourceText, translated);
             success.get(translated);
         }, error -> {
             inFlightRequests.remove(requestKey);
+            recordFailure(requestKey);
             Log.warn("ForeignServerTranslator marker translation failed: @", error.getMessage());
             failure.get(error);
         });
+    }
+
+    private static boolean canAttempt(String requestKey){
+        RetryState state = retryStates.get(requestKey);
+        if(state == null) return true;
+        if(state.failures > maxRetryAttempts) return false;
+        return Time.millis() >= state.nextAllowedAtMillis;
+    }
+
+    private static void recordFailure(String requestKey){
+        RetryState state = retryStates.get(requestKey);
+        if(state == null){
+            state = new RetryState();
+            retryStates.put(requestKey, state);
+        }
+        state.failures++;
+        if(state.failures > maxRetryAttempts){
+            state.nextAllowedAtMillis = Long.MAX_VALUE;
+        }else{
+            state.nextAllowedAtMillis = Time.millis() + retryBackoffMillis[state.failures - 1];
+        }
     }
 
     private static void updateMarker(ObjectiveMarker marker){
@@ -141,5 +174,10 @@ public final class MarkerTranslator{
 
     private interface MarkerTextSetter{
         void set(String text, boolean fetch);
+    }
+
+    private static final class RetryState{
+        int failures;
+        long nextAllowedAtMillis;
     }
 }

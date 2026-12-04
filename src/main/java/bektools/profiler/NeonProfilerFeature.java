@@ -91,6 +91,7 @@ public final class NeonProfilerFeature{
             Core.settings.defaults(keyEnabled, false);
             Core.settings.defaults(keyShowAll, false);
             NeonProfiler.setEnabled(false);
+            Core.settings.put(keyEnabled, false);
             NeonProfiler.setShowAll(Core.settings.getBool(keyShowAll, false));
             ensurePanelBuilt();
             nextAttachAttempt = 0f;
@@ -378,11 +379,11 @@ public final class NeonProfilerFeature{
     }
 
     public static void buildSettings(SettingsMenuDialog.SettingsTable table){
-        table.pref(new RbmStyle.IconCheckSetting("neon-profiler-enabled", Core.bundle.get("neon.profiler.action.enabled", "Enable profiler"), false, Icon.eyeSmall, NeonProfilerFeature::setEnabled));
+        table.pref(new RbmStyle.IconCheckSetting(keyEnabled, Core.bundle.get("neon.profiler.action.enabled", "Enable profiler"), false, Icon.eyeSmall, NeonProfilerFeature::setEnabled));
         table.pref(new RbmStyle.ActionButtonSetting("neon-profiler-open", Core.bundle.get("neon.profiler.action.open", "Open profiler"), Icon.list, NeonProfilerFeature::openPanel));
         table.pref(new RbmStyle.ActionButtonSetting("neon-profiler-reset", Core.bundle.get("neon.profiler.action.reset", "Reset"), Icon.refreshSmall, NeonProfiler::reset));
         table.pref(new RbmStyle.ActionButtonSetting("neon-profiler-copy", Core.bundle.get("neon.profiler.action.copy", "Copy summary"), Icon.copy, () -> Core.app.setClipboardText(NeonProfiler.copySummaryText())));
-        table.pref(new RbmStyle.IconCheckSetting("neon-profiler-all", Core.bundle.get("neon.profiler.action.showall", "Show all rows"), false, Icon.listSmall, checked -> {
+        table.pref(new RbmStyle.IconCheckSetting(keyShowAll, Core.bundle.get("neon.profiler.action.showall", "Show all rows"), false, Icon.listSmall, checked -> {
             Core.settings.put(keyShowAll, checked);
             NeonProfiler.setShowAll(checked);
             refreshPanel();

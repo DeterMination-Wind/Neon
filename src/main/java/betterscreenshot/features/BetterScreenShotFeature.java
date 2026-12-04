@@ -135,7 +135,7 @@ public class BetterScreenShotFeature {
     private static void registerKeybinds() {
         if (keybindsRegistered) return;
         keybindsRegistered = true;
-        keybindCapture = KeyBind.add("bss-capture", KeyCode.f8, "betterscreenshot");
+        keybindCapture = KeyBind.add("bss-capture", KeyCode.unset, "betterscreenshot");
     }
 
     private static void refreshSettings() {
@@ -268,6 +268,7 @@ public class BetterScreenShotFeature {
     private static void handleCaptureHotkey() {
         if (!enabled || capturing) return;
         if (state == null || !state.isGame() || world == null) return;
+        if (Core.scene != null && (Core.scene.hasField() || Core.scene.hasDialog())) return;
         if (keybindCapture == null) return;
         if (Core.input.keyTap(keybindCapture)) requestCapture("hotkey");
     }

@@ -1106,14 +1106,30 @@ public final class WorldAnnotationOverlay{
         if(Core.settings == null) return;
         String key = mapStorageKey();
         if(key == null) return;
-        byte[] rawBytes = Core.settings.getBytes(key, null);
+        byte[] rawBytes = null;
+        try{
+            rawBytes = Core.settings.getBytes(key, null);
+        }catch(Throwable ignored){
+            // Older/string-typed setting entry or corrupt bytes: degrade safely to getString fallback.
+        }
+        boolean loadedBytes = false;
         if(rawBytes != null && rawBytes.length > 0){
-            model.deserializeBytes(rawBytes);
-        }else{
+            try{
+                model.deserializeBytes(rawBytes);
+                loadedBytes = true;
+            }catch(Throwable ignored){
+                model.resetWithoutUndo();
+            }
+        }
+        if(!loadedBytes){
             // Backward fallback if an older string entry exists
-            String raw = Core.settings.getString(key, "");
-            if(raw != null && !raw.isEmpty()){
-                model.deserialize(raw);
+            try{
+                String raw = Core.settings.getString(key, "");
+                if(raw != null && !raw.isEmpty()){
+                    model.deserialize(raw);
+                }
+            }catch(Throwable ignored){
+                model.resetWithoutUndo();
             }
         }
         if(!model.regions.isEmpty()){

@@ -1,12 +1,15 @@
 package mdtxcompat;
 
+import arc.Core;
 import mindustry.Vars;
 
 import java.util.LinkedHashSet;
+import java.util.Locale;
 
 /** MindustryX runtime detection, cross-classloader class loading, and the minimum-version guard that rejects legacy X builds. */
 public final class LegacyMindustryXGuard {
     public static final String MINIMUM_VERSION = "2026.04.03.B439";
+    private static final String BUNDLE_KEY_LEGACY_MDTX = "bektools.guard.legacy-mdtx";
     private static final String[] MINDUSTRYX_MARKER_CLASSES = {"mindustryX.VarsX", "mindustryX.loader.Main"};
     private static volatile ClassLoader cachedCoreLoader;
     private static volatile boolean cachedRuntimeResolved;
@@ -59,12 +62,40 @@ public final class LegacyMindustryXGuard {
     public static void rejectLegacyMindustryX(String modName) {
         if (!isMindustryXRuntime()) return;
 
-        throw new IllegalStateException(
-            modName
-                + " 仅支持 2026 年 4 月 3 日 B439（"
+        throw new IllegalStateException(formatLegacyMindustryXMessage(modName));
+    }
+
+    private static String formatLegacyMindustryXMessage(String modName) {
+        String safeName = modName == null || modName.isEmpty() ? "Neon" : modName;
+        if (Core.bundle != null && Core.bundle.has(BUNDLE_KEY_LEGACY_MDTX)) {
+            return Core.bundle.format(BUNDLE_KEY_LEGACY_MDTX, safeName, MINIMUM_VERSION);
+        }
+        if (isChineseLocale()) {
+            return safeName
+                + " 仅支持 "
                 + MINIMUM_VERSION
-                + "）及之后的 MindustryX 版本。\n您需要升级版本或者回退模组版本，新版模组并没有更新任何实质性内容。"
-        );
+                + " 及之后的 MindustryX 版本。\n请升级 MindustryX 版本或回退模组版本。";
+        }
+        return safeName
+            + " requires MindustryX "
+            + MINIMUM_VERSION
+            + " or newer.\nPlease upgrade MindustryX or downgrade this mod.";
+    }
+
+    private static boolean isChineseLocale() {
+        if (Core.bundle != null && Core.bundle.getLocale() != null) {
+            String lang = Core.bundle.getLocale().getLanguage();
+            if (lang != null && !lang.isEmpty()) {
+                return "zh".equalsIgnoreCase(lang);
+            }
+        }
+        if (Core.settings != null) {
+            String configured = Core.settings.getString("locale", "default");
+            if (configured != null && !configured.isEmpty() && !"default".equalsIgnoreCase(configured)) {
+                return configured.toLowerCase(Locale.ROOT).startsWith("zh");
+            }
+        }
+        return "zh".equalsIgnoreCase(Locale.getDefault().getLanguage());
     }
 
     private static LinkedHashSet<ClassLoader> fallbackClassLoaders() {

@@ -6,7 +6,7 @@ plugins{
 def releaseArtifactBaseName = "Neon"
 
 group = "bektools"
-version = "190011"
+version = "200000"
 
 java{
     sourceCompatibility = JavaVersion.VERSION_17
@@ -96,7 +96,7 @@ tasks.register("dataImagePackerCompatTest", JavaExec){
     group = "verification"
     description = "Runs the Neon DataImagePacker compatibility regression test."
     dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath
+    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
     mainClass.set("bektools.DataImagePackerCompatTest")
 }
 
@@ -104,7 +104,7 @@ tasks.register("pinyinScopeContextTest", JavaExec){
     group = "verification"
     description = "Runs the PinyinSearchSupport scene-scope regression test."
     dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath
+    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
     mainClass.set("pinyinsearchsupport.ui.PinyinScopeContextTest")
 }
 
@@ -112,14 +112,24 @@ tasks.register("versionUtilTest", JavaExec){
     group = "verification"
     description = "Runs the Neon release-label/version-code regression test."
     dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath
+    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
     mainClass.set("modupdater.features.VersionUtilTest")
+}
+
+tasks.register("androidHostInterfaceDefaultMethodTest", JavaExec){
+    group = "verification"
+    description = "Fails if any concrete Neon class introduces an arc.*/mindustry.* host interface without overriding its Java 8 default methods."
+    dependsOn tasks.named("testClasses")
+    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
+    mainClass.set("bektools.AndroidHostInterfaceDefaultMethodTest")
+    args(sourceSets.main.output.classesDirs.files.collect{ it.absolutePath })
 }
 
 tasks.named("test").configure{
     dependsOn tasks.named("dataImagePackerCompatTest")
     dependsOn tasks.named("pinyinScopeContextTest")
     dependsOn tasks.named("versionUtilTest")
+    dependsOn tasks.named("androidHostInterfaceDefaultMethodTest")
 }
 
 jar{
@@ -270,18 +280,63 @@ tasks.register("dexAndroid", Exec){
         commandLine d8.absolutePath
         args "--min-api", "14", "--release", "--output", androidDexOutDir.absolutePath
 
-        // Feed arc-core as a library classpath so D8 keeps the InputProcessor interface
-        // methods as default methods; without --lib the interface is dexed as external
-        // and on-device calls like touchDragged crash with AbstractMethodError.
-        def arcCoreLib = new File(rootDir, "tools/deps/arc-core.jar")
-        if(!arcCoreLib.exists()){
-            arcCoreLib = new File(rootDir.parentFile, "Arc/arc-core/build/libs/arc-core-1.0.jar")
+        // Feed arc-core and Mindustry:core as library classpaths so D8 keeps interface
+        // default methods intact; missing either fails fast instead of silently degrading.
+        def compileFiles = configurations.compileClasspath.files
+        def arcCoreLib = compileFiles.find{ f ->
+            def lowerName = f.name.toLowerCase(Locale.ROOT)
+            lowerName.endsWith(".jar") && lowerName.startsWith("arc-core")
         }
-        if(arcCoreLib.exists()){
-            args "--lib", arcCoreLib.absolutePath
+        def mindustryCoreLib = compileFiles.find{ f ->
+            def lowerName = f.name.toLowerCase(Locale.ROOT)
+            def lowerPath = f.absolutePath.toLowerCase(Locale.ROOT)
+            lowerName.endsWith(".jar") && (
+                lowerName == "core-release.jar" ||
+                lowerName.startsWith("mindustry-core") ||
+                ((lowerName == "core.jar" || lowerName.startsWith("core-")) && lowerPath.contains("mindustry"))
+            )
+        }
+        if(arcCoreLib == null || !arcCoreLib.exists()){
+            throw new GradleException("Required D8 --lib dependency 'arc-core' was not found in configurations.compileClasspath.")
+        }
+        if(mindustryCoreLib == null || !mindustryCoreLib.exists()){
+            throw new GradleException("Required D8 --lib dependency 'Mindustry:core' was not found in configurations.compileClasspath.")
         }
 
+        args "--lib", arcCoreLib.absolutePath
+        args "--lib", mindustryCoreLib.absolutePath
         args programZip.absolutePath
+    }
+
+    doLast{
+        def dexFile = new File(androidDexOutDir, "classes.dex")
+        if(!dexFile.exists() || dexFile.length() < 92){
+            throw new GradleException("Expected valid classes.dex at ${dexFile.absolutePath}")
+        }
+        byte[] header = new byte[92]
+        dexFile.withInputStream{ input ->
+            int read = 0
+            while(read < header.length){
+                int n = input.read(header, read, header.length - read)
+                if(n < 0) break
+                read += n
+            }
+            if(read < header.length){
+                throw new GradleException("Failed to read classes.dex header (${read} bytes).")
+            }
+        }
+        if(header[0] != (byte)'d' || header[1] != (byte)'e' || header[2] != (byte)'x' || header[3] != (byte)'\n'){
+            throw new GradleException("Invalid DEX magic in ${dexFile.absolutePath}")
+        }
+        def endianTag = java.nio.ByteBuffer.wrap(header, 40, 4).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt()
+        def byteOrder = (endianTag == 0x78563412) ? java.nio.ByteOrder.BIG_ENDIAN : java.nio.ByteOrder.LITTLE_ENDIAN
+        long methodCount = java.nio.ByteBuffer.wrap(header, 88, 4).order(byteOrder).getInt() & 0xFFFFFFFFL
+        logger.lifecycle("DEX method_ids_size (classes.dex): ${methodCount} / 65536")
+        if(methodCount > 60000L){
+            throw new GradleException("DEX method_ids_size (${methodCount}) exceeds 60,000 limit; reduce dependencies or classes before release.")
+        }else if(methodCount > 50000L){
+            logger.warn("[WARN] DEX method_ids_size (${methodCount}) exceeds 50,000 (approaching 65,536 DEX limit).")
+        }
     }
 }
 

@@ -7,6 +7,7 @@ import arc.func.Cons;
 import arc.math.geom.Vec2;
 import arc.struct.ObjectMap;
 import arc.util.Log;
+import arc.util.Time;
 import mindustry.Vars;
 import mindustry.game.EventType.Trigger;
 import mindustry.gen.Building;
@@ -14,8 +15,11 @@ import mindustry.gen.WorldLabel;
 import mindustry.world.blocks.logic.MessageBlock.MessageBuild;
 
 public final class WorldTextTranslator{
+    private static final long[] retryBackoffMillis = {5_000L, 15_000L, 60_000L};
+    private static final int maxRetryAttempts = retryBackoffMillis.length;
     private static final ObjectMap<String, String> messageTextCache = new ObjectMap<>();
     private static final ObjectMap<String, Object> inFlight = new ObjectMap<>();
+    private static final ObjectMap<String, RetryState> retryStates = new ObjectMap<>();
     private static final int messageOverlayId = Integer.MIN_VALUE + 4242;
     private static final int defaultLabelFlags = WorldLabel.flagBackground | WorldLabel.flagAutoscale | WorldLabel.flagOutline;
     private static boolean installed;
@@ -40,6 +44,7 @@ public final class WorldTextTranslator{
     public static void resetSession(){
         messageTextCache.clear();
         inFlight.clear();
+        retryStates.clear();
         clearMessageOverlay();
     }
 
@@ -122,17 +127,40 @@ public final class WorldTextTranslator{
 
     private static void requestTranslation(String text, ObjectMap<String, String> cache, Cons<String> done){
         String key = cacheKey(sourceText(text));
-        if(inFlight.containsKey(key)) return;
+        if(inFlight.containsKey(key) || !canAttempt(key)) return;
         inFlight.put(key, Boolean.TRUE);
 
         TranslatorFeature.translateWorldText(text, translated -> {
             inFlight.remove(key);
+            retryStates.remove(key);
             cache.put(key, translated);
             if(done != null) done.get(translated);
         }, error -> {
             inFlight.remove(key);
+            recordFailure(key);
             Log.warn("ForeignServerTranslator failed to translate world text: @", error.getMessage());
         });
+    }
+
+    private static boolean canAttempt(String requestKey){
+        RetryState state = retryStates.get(requestKey);
+        if(state == null) return true;
+        if(state.failures > maxRetryAttempts) return false;
+        return Time.millis() >= state.nextAllowedAtMillis;
+    }
+
+    private static void recordFailure(String requestKey){
+        RetryState state = retryStates.get(requestKey);
+        if(state == null){
+            state = new RetryState();
+            retryStates.put(requestKey, state);
+        }
+        state.failures++;
+        if(state.failures > maxRetryAttempts){
+            state.nextAllowedAtMillis = Long.MAX_VALUE;
+        }else{
+            state.nextAllowedAtMillis = Time.millis() + retryBackoffMillis[state.failures - 1];
+        }
     }
 
     private static String currentServerKey(){
@@ -148,5 +176,10 @@ public final class WorldTextTranslator{
 
     private static String cacheKey(String text){
         return currentServerKey() + "|" + Core.settings.getString(TranslatorFeature.incomingLanguageKey, "zh-Hans") + "|" + text;
+    }
+
+    private static final class RetryState{
+        int failures;
+        long nextAllowedAtMillis;
     }
 }

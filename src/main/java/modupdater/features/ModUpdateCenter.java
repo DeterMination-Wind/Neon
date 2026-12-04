@@ -15,6 +15,7 @@ import arc.util.OS;
 import arc.util.Strings;
 import mindustry.Vars;
 import mindustry.gen.Icon;
+import mindustry.graphics.Pal;
 import mindustry.mod.Mods;
 import mindustry.ui.Bar;
 import mindustry.ui.Styles;
@@ -23,6 +24,7 @@ import mindustry.ui.dialogs.SettingsMenuDialog;
 
 import java.util.ArrayList;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class ModUpdateCenter{
     private static final String selfModName = "modupdater";
@@ -132,23 +134,39 @@ public final class ModUpdateCenter{
         centerDialog.show();
     }
 
+    private static float dialogWidth(){
+        float sceneW = Core.scene != null ? Core.scene.getWidth() : Core.graphics.getWidth();
+        return Math.min(sceneW * 0.92f, 720f);
+    }
+
+    private static float sceneHeight(){
+        return Core.scene != null ? Core.scene.getHeight() : Core.graphics.getHeight();
+    }
+
     private static void ensureCenterDialog(){
         if(centerDialog != null) return;
 
+        float width = dialogWidth();
         centerDialog = new BaseDialog(Core.bundle.get("mu.dialog.title"));
+        centerDialog.closeOnBack();
         centerDialog.cont.margin(12f);
 
         centerContent = new Table();
         centerContent.left().defaults().left();
         ScrollPane pane = new ScrollPane(centerContent);
         pane.setFadeScrollBars(false);
-        centerDialog.cont.add(pane).width(760f).height(Math.min(720f, Core.graphics.getHeight() * 0.8f)).row();
+        centerDialog.cont.add(pane).width(width).height(Math.min(720f, sceneHeight() * 0.8f)).row();
 
-        centerDialog.buttons.defaults().size(220f, 56f).pad(6f);
+        boolean narrow = width < 620f;
+        float btnWidth = narrow
+            ? Math.max(120f, (width - 36f) / 2f)
+            : Math.min(170f, Math.max(130f, (width - 48f) / 4f));
+        centerDialog.buttons.defaults().size(btnWidth, 54f).pad(4f);
         centerDialog.buttons.button("@mu.action.refresh", Icon.refresh, () -> runCheck(false));
         centerDialog.buttons.button("@mu.action.update-all", Icon.download, ModUpdateCenter::updateAll);
+        if(narrow) centerDialog.buttons.row();
         centerDialog.buttons.button("@mu.action.blacklist", Icon.cancel, ModUpdateCenter::showBlacklistDialog);
-        centerDialog.addCloseButton();
+        centerDialog.buttons.button("@back", Icon.left, centerDialog::hide);
     }
 
     private static void rebuildCenter(){
@@ -187,6 +205,7 @@ public final class ModUpdateCenter{
     }
 
     private static void addEntryCard(ModEntry e){
+        float cardWidth = Math.max(240f, dialogWidth() - 30f);
         centerContent.table(card -> {
             card.left().defaults().left();
 
@@ -201,15 +220,15 @@ public final class ModUpdateCenter{
             card.button(title + "\n[lightgray]" + version + "[]  " + status, Styles.flatt, () -> {
                 e.expanded = !e.expanded;
                 rebuildCenter();
-            }).width(730f).left().row();
+            }).width(cardWidth).left().row();
 
             if(!e.expanded) return;
 
-            card.add("[lightgray]repo:[] " + (e.repo.isEmpty() ? Core.bundle.get("mu.repo.none") : e.repo)).wrap().width(730f).padTop(4f).row();
+            card.add("[lightgray]repo:[] " + (e.repo.isEmpty() ? Core.bundle.get("mu.repo.none") : e.repo)).wrap().width(cardWidth).padTop(4f).row();
 
             if(e.noRepo){
                 final String[] value = {e.repo};
-                TextField field = card.field(e.repo, v -> value[0] = v).width(600f).left().padTop(4f).get();
+                TextField field = card.field(e.repo, v -> value[0] = v).width(Math.min(560f, cardWidth - 16f)).left().padTop(4f).get();
                 field.setMessageText(Core.bundle.get("mu.repo.input"));
                 card.row();
                 card.button("@mu.action.repo.save", Icon.save, () -> {
@@ -229,7 +248,8 @@ public final class ModUpdateCenter{
             }
 
             card.table(actions -> {
-                actions.defaults().size(180f, 46f).pad(3f);
+                float actionWidth = Math.min(180f, Math.max(110f, (cardWidth - 24f) / 3f));
+                actions.defaults().size(actionWidth, 46f).pad(3f);
 
                 actions.button("@mu.action.open", Icon.link, () -> {
                     String url = e.selectedRelease() != null && !e.selectedRelease().htmlUrl.isEmpty() ? e.selectedRelease().htmlUrl :
@@ -274,10 +294,11 @@ public final class ModUpdateCenter{
 
             card.table(row -> {
                 row.left().defaults().left();
+                float releaseWidth = Math.max(160f, Math.min(520f, dialogWidth() - 134f));
                 row.button(label, Styles.togglet, () -> {
                     e.selected = r;
                     rebuildCenter();
-                }).checked(e.selected == r).width(520f).left();
+                }).checked(e.selected == r).width(releaseWidth).left();
 
                 row.button(Icon.link, () -> {
                     if(!r.htmlUrl.isEmpty()) Core.app.openURI(r.htmlUrl);
@@ -489,22 +510,45 @@ public final class ModUpdateCenter{
 
         final int[] done = {0};
         final int total = targets.size;
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final AtomicBoolean finished = new AtomicBoolean(false);
 
         BaseDialog progress = new BaseDialog(Core.bundle.get("mu.update.batch.title"));
         progress.cont.margin(10f);
-        progress.cont.add(new Bar(() -> Core.bundle.format("mu.update.batch.progress", done[0], total), () -> Color.valueOf("5ec7ff"), () -> total == 0 ? 0f : done[0] / (float)total))
-            .width(520f).height(66f).row();
-        progress.buttons.button("@cancel", Icon.cancel, progress::hide).size(180f, 56f);
+        progress.cont.add(new Bar(() -> Core.bundle.format("mu.update.batch.progress", done[0], total), () -> Pal.accent, () -> total == 0 ? 0f : done[0] / (float)total))
+            .width(Math.min(dialogWidth() - 40f, 520f)).height(66f).row();
+        progress.buttons.button("@cancel", Icon.cancel, () -> {
+            cancelled.set(true);
+            progress.hide();
+        }).size(180f, 56f);
+        progress.closeOnBack(() -> cancelled.set(true));
+        progress.hidden(() -> {
+            if(!finished.get()){
+                cancelled.set(true);
+            }
+        });
         progress.show();
 
-        BatchUpdateInstaller.installAll(targets, (i, t) -> Core.app.post(() -> done[0] = i), result -> Core.app.post(() -> {
+        BatchUpdateInstaller.installAll(targets, cancelled, (i, t) -> Core.app.post(() -> done[0] = i), result -> Core.app.post(() -> {
+            finished.set(true);
             progress.hide();
+
+            if(result.cancelled || cancelled.get()){
+                String cancelMsg = Core.bundle.format("mu.update.batch.cancelled", result.success, result.total, result.failed);
+                Vars.ui.showInfoToast(cancelMsg, 5f);
+                runCheck(false);
+                return;
+            }
 
             String summary = Core.bundle.format("mu.update.batch.summary", result.total, result.success, result.failed, result.skipped);
             Vars.ui.showInfoToast(summary, 6f);
 
             if(result.success > 0){
-                restartApp();
+                Vars.ui.showConfirm(
+                    Core.bundle.get("mu.update.restart.title", "Restart Required"),
+                    Core.bundle.get("mu.update.restart.confirm", "Mod updates have been installed. Restart now to apply them, or cancel to restart manually later?"),
+                    ModUpdateCenter::restartApp
+                );
             }else{
                 runCheck(false);
             }
@@ -523,11 +567,13 @@ public final class ModUpdateCenter{
                 new String[]{Vars.javaPath, "-XstartOnFirstThread", "-jar", jar.absolutePath()} :
                 new String[]{Vars.javaPath, "-jar", jar.absolutePath()};
             Runtime.getRuntime().exec(args);
+            Core.app.exit();
         }catch(Throwable t){
             Log.err("Failed to restart Mindustry.", t);
+            if(Vars.ui != null){
+                Vars.ui.showInfoToast(Core.bundle.get("mu.update.restart.failed", "Auto-restart failed. Please restart the game manually to apply updates."), 5f);
+            }
         }
-
-        Core.app.exit();
     }
 
     private static void reloadLocalSettings(){
@@ -631,7 +677,7 @@ public final class ModUpdateCenter{
 
         ScrollPane pane = new ScrollPane(list);
         pane.setFadeScrollBars(false);
-        dialog.cont.add(pane).width(700f).height(Math.min(640f, Core.graphics.getHeight() * 0.75f)).row();
+        dialog.cont.add(pane).width(dialogWidth()).height(Math.min(640f, sceneHeight() * 0.75f)).row();
         dialog.addCloseButton();
         dialog.hidden(() -> {
             if(changed[0]){

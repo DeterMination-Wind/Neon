@@ -2,6 +2,7 @@ package bektools.ui;
 
 import arc.Core;
 import arc.func.Cons;
+import arc.graphics.Color;
 import arc.scene.ui.CheckBox;
 import arc.scene.ui.Image;
 import arc.scene.ui.Label;
@@ -21,6 +22,27 @@ import mindustry.ui.Styles;
  * HUD stat counters, runtime badge, pending-restart notice, failure diagnostics, and quick module switchboard.
  */
 public class NeonOverviewPane extends Table{
+    private static final String[] fogPenetrationKeys = {
+        "pgmm-penetrate-fog",
+        "tripwire-penetrate-fog",
+        "mmplus-penetrate-fog",
+        "sp-penetrate-fog",
+        "ctd-penetrate-fog"
+    };
+    private static final String keyTripwireChatAlert = "tripwire-chat-alert";
+    private static final String keyTelemetryEnabled = "neon-telemetry-enabled";
+    private static final Color pvpSafeColor = Color.valueOf("66d17a");
+
+    private static final String[] vanillaLightweightKeepModules = {
+        "smp",
+        "bls",
+        "pss",
+        "bhk",
+        "ocb",
+        "mu",
+        "bss"
+    };
+
     private final Seq<NeonSettingsModule> modules;
     private final NeonSettingsContext context;
     private final Cons<NeonSettingsModule> onOpenModule;
@@ -88,6 +110,7 @@ public class NeonOverviewPane extends Table{
             }
         }
 
+        buildSafetyAndPresetStrip();
         buildSummarySection(activeCount, disabledCount, pendingCount, failedCount);
 
         if(pendingCount > 0){
@@ -107,6 +130,168 @@ public class NeonOverviewPane extends Table{
                 scrollPane.setScrollYForce(prevScroll);
             }
         });
+    }
+
+    private void buildSafetyAndPresetStrip(){
+        contentTable.table(VscodeSettingsStyle.hudCardBackground(), strip -> {
+            strip.left().margin(8f, 10f, 8f, 10f);
+
+            // Real-time PVP fog-safety indicator light (green = all 5 fog keys false, orange = any true)
+            Table statusGroup = new Table();
+            statusGroup.left();
+            Image statusDot = new Image(Tex.whiteui);
+            statusDot.update(() -> statusDot.setColor(isPvpFogSafe() ? pvpSafeColor : VscodeSettingsStyle.statusPendingColor()));
+            statusDot.setColor(isPvpFogSafe() ? pvpSafeColor : VscodeSettingsStyle.statusPendingColor());
+            statusGroup.add(statusDot).size(8f).padRight(6f);
+
+            Label statusLabel = new Label("");
+            statusLabel.setFontScale(0.86f);
+            if(narrowMode){
+                statusLabel.setEllipsis(true);
+            }
+            Runnable syncStatusText = () -> {
+                boolean safe = isPvpFogSafe();
+                statusLabel.setColor(safe ? pvpSafeColor : VscodeSettingsStyle.statusPendingColor());
+                String nextText = safe
+                    ? Core.bundle.get("bektools.ui.pvp.safe", "PVP Safe")
+                    : Core.bundle.get("bektools.ui.pvp.unsafe", "Fog Penetration On");
+                if(!nextText.contentEquals(statusLabel.getText())){
+                    statusLabel.setText(nextText);
+                }
+            };
+            syncStatusText.run();
+            statusLabel.update(syncStatusText);
+            if(narrowMode){
+                statusGroup.add(statusLabel).left().growX().minWidth(0f);
+            }else{
+                statusGroup.add(statusLabel).left();
+            }
+
+            // Telemetry opt-in/out toggle (neon-telemetry-enabled)
+            CheckBox telemetryCheck = new CheckBox(
+                Core.bundle.get("bektools.ui.telemetry.toggle", "Telemetry"),
+                VscodeSettingsStyle.flatCheckBoxStyle()
+            );
+            telemetryCheck.getLabel().setFontScale(0.86f);
+            if(narrowMode){
+                telemetryCheck.getLabel().setEllipsis(true);
+                telemetryCheck.getLabelCell().padLeft(6f).minWidth(0f);
+            }else{
+                telemetryCheck.getLabelCell().padLeft(6f);
+            }
+            boolean initTelemetry = Core.settings == null || Core.settings.getBool(keyTelemetryEnabled, true);
+            telemetryCheck.setChecked(initTelemetry);
+            telemetryCheck.update(() -> {
+                if(Core.settings != null){
+                    boolean stored = Core.settings.getBool(keyTelemetryEnabled, true);
+                    if(telemetryCheck.isChecked() != stored){
+                        telemetryCheck.setChecked(stored);
+                    }
+                }
+            });
+            telemetryCheck.changed(() -> {
+                if(Core.settings != null){
+                    Core.settings.put(keyTelemetryEnabled, telemetryCheck.isChecked());
+                }
+            });
+
+            // One-click PVP competitive safety preset button
+            TextButton pvpPresetBtn = new TextButton(
+                Core.bundle.get("bektools.ui.pvp.preset", "PVP 竞技安全预设"),
+                VscodeSettingsStyle.flatButtonStyle()
+            );
+            pvpPresetBtn.margin(4f, 10f, 4f, 10f);
+            pvpPresetBtn.getLabel().setFontScale(0.86f);
+            if(narrowMode){
+                pvpPresetBtn.getLabel().setEllipsis(true);
+            }
+            pvpPresetBtn.clicked(this::applyPvpSafePreset);
+
+            // One-click Vanilla lightweight preset button
+            TextButton lightPresetBtn = new TextButton(
+                Core.bundle.get("bektools.ui.preset.vanilla", "原版轻量预设"),
+                VscodeSettingsStyle.flatButtonStyle()
+            );
+            lightPresetBtn.margin(4f, 10f, 4f, 10f);
+            lightPresetBtn.getLabel().setFontScale(0.86f);
+            if(narrowMode){
+                lightPresetBtn.getLabel().setEllipsis(true);
+            }
+            lightPresetBtn.clicked(this::applyVanillaLightweightPreset);
+
+            if(narrowMode){
+                strip.table(topRow -> {
+                    topRow.left();
+                    topRow.add(statusGroup).left().growX().minWidth(0f).padRight(8f);
+                    topRow.add(telemetryCheck).right().minWidth(0f);
+                }).growX().minWidth(0f).padBottom(6f).row();
+
+                strip.table(btnRow -> {
+                    btnRow.left();
+                    btnRow.add(pvpPresetBtn).height(30f).growX().uniformX().minWidth(0f).padRight(6f);
+                    btnRow.add(lightPresetBtn).height(30f).growX().uniformX().minWidth(0f);
+                }).growX().minWidth(0f).row();
+            }else{
+                strip.add(statusGroup).left().padRight(12f);
+                strip.add(pvpPresetBtn).height(30f).minWidth(112f).padRight(6f);
+                strip.add(lightPresetBtn).height(30f).minWidth(96f).padRight(10f);
+                strip.add().growX().minWidth(0f);
+                strip.add(telemetryCheck).right();
+            }
+        }).growX().minWidth(0f).padBottom(8f).row();
+    }
+
+    private static boolean isPvpFogSafe(){
+        if(Core.settings == null) return true;
+        for(int i = 0; i < fogPenetrationKeys.length; i++){
+            if(Core.settings.getBool(fogPenetrationKeys[i], false)){
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void applyPvpSafePreset(){
+        if(Core.settings != null){
+            for(int i = 0; i < fogPenetrationKeys.length; i++){
+                Core.settings.put(fogPenetrationKeys[i], false);
+            }
+            Core.settings.put(keyTripwireChatAlert, false);
+        }
+        if(onStateMutated != null){
+            onStateMutated.run();
+        }else{
+            rebuild(narrowMode);
+        }
+    }
+
+    private void applyVanillaLightweightPreset(){
+        if(Core.settings != null){
+            for(int i = 0; i < fogPenetrationKeys.length; i++){
+                Core.settings.put(fogPenetrationKeys[i], false);
+            }
+            Core.settings.put(keyTripwireChatAlert, false);
+        }
+        for(int i = 0; i < modules.size; i++){
+            NeonSettingsModule module = modules.get(i);
+            if(module.enableKey == null) continue;
+            module.setSwitchOn(isLightweightKeepModule(module.moduleId));
+        }
+        if(onStateMutated != null){
+            onStateMutated.run();
+        }else{
+            rebuild(narrowMode);
+        }
+    }
+
+    private static boolean isLightweightKeepModule(String moduleId){
+        if(moduleId == null) return false;
+        for(int i = 0; i < vanillaLightweightKeepModules.length; i++){
+            if(vanillaLightweightKeepModules[i].equals(moduleId)){
+                return true;
+            }
+        }
+        return false;
     }
 
     private void buildSummarySection(int activeCount, int disabledCount, int pendingCount, int failedCount){
@@ -154,14 +339,16 @@ public class NeonOverviewPane extends Table{
             Label val = new Label(value);
             val.setFontScale(1.22f);
             val.setColor(color);
-            tile.add(val).left().row();
+            val.setEllipsis(true);
+            tile.add(val).left().growX().minWidth(0f).row();
 
             Label cap = new Label(label);
             cap.setFontScale(0.84f);
             cap.setColor(VscodeSettingsStyle.mutedColor());
             cap.setWrap(true);
+            // keep wrap without conflicting ellipsis
             tile.add(cap).left().growX().minWidth(0f).padTop(2f).row();
-        }).growX().minWidth(0f).pad(3f);
+        }).growX().uniformX().minWidth(0f).pad(3f);
     }
 
     private void buildPendingRestartBanner(int pendingCount){
@@ -221,21 +408,33 @@ public class NeonOverviewPane extends Table{
             bar.add(title).left().growX().minWidth(0f).wrap();
 
             Table chips = new Table();
-            chips.right();
+            if(narrowMode){
+                chips.left();
+            }else{
+                chips.right();
+            }
             for(NeonSubmodSidebar.FilterMode mode : NeonSubmodSidebar.FilterMode.values()){
                 if(mode == NeonSubmodSidebar.FilterMode.FAILED && !hasFailures && filterMode != mode){
                     continue;
                 }
                 TextButton chip = new TextButton(mode.label(), VscodeSettingsStyle.chipButtonStyle(filterMode == mode));
+                chip.margin(4f, 8f, 4f, 8f);
+                if(narrowMode){
+                    chip.getLabel().setEllipsis(true);
+                }
                 chip.clicked(() -> {
                     filterMode = mode;
                     rebuild(narrowMode);
                 });
-                chips.add(chip).height(28f).padLeft(4f).minWidth(48f);
+                if(narrowMode){
+                    chips.add(chip).height(28f).growX().uniformX().minWidth(0f).padRight(4f);
+                }else{
+                    chips.add(chip).height(28f).padLeft(4f).minWidth(48f);
+                }
             }
             if(narrowMode){
                 bar.row();
-                bar.add(chips).left().padTop(6f);
+                bar.add(chips).left().growX().minWidth(0f).padTop(6f);
             }else{
                 bar.add(chips).right().padLeft(8f);
             }

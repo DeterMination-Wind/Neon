@@ -195,14 +195,21 @@ public class ServerPlayerDataBaseMod extends Mod{
         });
 
         Events.on(ResetEvent.class, e -> {
-            currentServer = "offline";
+            if (Vars.net == null || !Vars.net.active()) {
+                currentServer = "offline";
+            }
             pidByPlayerId.clear();
             nextTraceAt.clear();
             autoTraceUntil.clear();
             saveDirty(true);
         });
 
-        Events.on(DisposeEvent.class, e -> ipGeoExecutor.shutdownNow());
+        Events.on(DisposeEvent.class, e -> {
+            try { saveDirty(true); } catch (Throwable ignored) {}
+            try { if (embeddingIndex != null) { embeddingIndex.flushIfDirty(); embeddingIndex.close(); } } catch (Throwable ignored) {}
+            try { if (embeddingEngine != null) embeddingEngine.close(); } catch (Throwable ignored) {}
+            ipGeoExecutor.shutdownNow();
+        });
 
         Events.on(PlayerChatEvent.class, e -> {
             if(Vars.headless || e == null || e.player == null || e.message == null) return;
@@ -977,11 +984,11 @@ public class ServerPlayerDataBaseMod extends Mod{
     }
 
     private float uiWidth(){
-        return Core.graphics == null ? 1280f : Core.graphics.getWidth();
+        return Core.graphics == null ? 1280f : (Core.scene != null ? Core.scene.getWidth() : Core.graphics.getWidth());
     }
 
     private float uiHeight(){
-        return Core.graphics == null ? 720f : Core.graphics.getHeight();
+        return Core.graphics == null ? 720f : (Core.scene != null ? Core.scene.getHeight() : Core.graphics.getHeight());
     }
 
     private float fitDialogWidth(float desktopPref){
@@ -1117,7 +1124,7 @@ public class ServerPlayerDataBaseMod extends Mod{
                 side.table(btns -> {
                     btns.left().defaults().left().padRight(6f).growX();
                     btns.button("一键合并", Icon.save, Styles.defaultt, () ->
-                        mergeUidBatchFromSameIpDialog(targetUidField.getText(), sourceUidsArea.getText(), result, mergeOutput)
+                        Vars.ui.showConfirm("@confirm", "确认不可逆地批量合并所选 UID 吗？", () -> mergeUidBatchFromSameIpDialog(targetUidField.getText(), sourceUidsArea.getText(), result, mergeOutput))
                     ).height(38f).growX();
                     btns.button("清空", Styles.defaultt, () -> {
                         targetUidField.setText("");
@@ -1833,7 +1840,7 @@ public class ServerPlayerDataBaseMod extends Mod{
 
                 box.table(line -> {
                     line.left().defaults().left().padRight(6f).growX();
-                    line.button("一键合并全部重复UID", this::mergeAllSameUid).height(36f).growX();
+                    line.button("一键合并全部重复UID", () -> Vars.ui.showConfirm("@confirm", "确认不可逆地合并全部重复 UID 吗？", this::mergeAllSameUid)).height(36f).growX();
                 }).growX().row();
 
                 if(compact){
@@ -1858,7 +1865,7 @@ public class ServerPlayerDataBaseMod extends Mod{
                     }).growX().row();
                     box.table(line -> {
                         line.left().defaults().left().padRight(6f).growX();
-                        line.button("合并两个UID", this::mergeTwoUids).height(36f).growX();
+                        line.button("合并两个UID", () -> Vars.ui.showConfirm("@confirm", "确认不可逆地合并这两个 UID 吗？", this::mergeTwoUids)).height(36f).growX();
                     }).growX().row();
                 }else{
                     box.table(line -> {
@@ -1876,7 +1883,7 @@ public class ServerPlayerDataBaseMod extends Mod{
                         mergeFromUidField.setMessageText("来源UID");
                         mergeToUidField = line.field("", text -> {}).width(130f).get();
                         mergeToUidField.setMessageText("目标UID");
-                        line.button("合并两个UID", this::mergeTwoUids).height(36f);
+                        line.button("合并两个UID", () -> Vars.ui.showConfirm("@confirm", "确认不可逆地合并这两个 UID 吗？", this::mergeTwoUids)).height(36f);
                     }).growX().row();
                 }
             }).growX().row();

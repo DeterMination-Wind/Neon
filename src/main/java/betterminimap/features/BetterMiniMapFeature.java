@@ -36,6 +36,7 @@ import mindustry.ui.dialogs.SettingsMenuDialog;
 import mindustry.world.Block;
 
 import static mindustry.Vars.content;
+import static mindustry.Vars.fogControl;
 import static mindustry.Vars.player;
 import static mindustry.Vars.renderer;
 import static mindustry.Vars.state;
@@ -56,6 +57,7 @@ public class BetterMiniMapFeature {
     private static final String keyShowFriendlyBuildings = "mmplus-buildings-friendly";
     private static final String keyShowEnemyBuildings = "mmplus-buildings-enemy";
     private static final String keyTintBuildingIcons = "mmplus-buildings-tint";
+    private static final String keyPenetrateFog = "mmplus-penetrate-fog";
 
     private static final String keyUnitScale = "mmplus-unitScale";
     private static final String keyUnitSizeLegacy = "mmplus-unitSize";
@@ -90,6 +92,7 @@ public class BetterMiniMapFeature {
     private static boolean showFriendlyBuildings;
     private static boolean showEnemyBuildings;
     private static boolean tintBuildingIcons;
+    private static boolean penetrateFog;
     private static float unitSizePx;
     private static float unitAlpha;
     private static float unitClusterPx;
@@ -154,6 +157,7 @@ public class BetterMiniMapFeature {
         table.checkPref(keyShowEnemyBuildings, true);
         table.checkPref(keyShowFriendlyBuildings, true);
         table.checkPref(keyTintBuildingIcons, true);
+        table.checkPref(keyPenetrateFog, false);
 
         table.sliderPref(keyUnitScale, 100, 10, 1000, 5, i -> i + "%");
         table.sliderPref(keyUnitAlpha, 90, 10, 100, 5, i -> i + "%");
@@ -214,6 +218,7 @@ public class BetterMiniMapFeature {
         showFriendlyBuildings = Core.settings.getBool(keyShowFriendlyBuildings, true);
         showEnemyBuildings = Core.settings.getBool(keyShowEnemyBuildings, true);
         tintBuildingIcons = Core.settings.getBool(keyTintBuildingIcons, true);
+        penetrateFog = Core.settings.getBool(keyPenetrateFog, false);
 
         if (Core.settings.has(keyUnitScale)) {
             float unitScale = Mathf.clamp(Core.settings.getInt(keyUnitScale, 100) / 100f, 0.1f, 10f);
@@ -279,6 +284,7 @@ public class BetterMiniMapFeature {
         if (player == null) return;
 
         Team playerTeam = player.team();
+        boolean checkFog = state != null && state.rules != null && state.rules.fog && !penetrateFog && fogControl != null;
 
         if (enabled && unitsEnabled) {
             for (int i = 0; i < Groups.unit.size(); i++) {
@@ -289,6 +295,7 @@ public class BetterMiniMapFeature {
                 boolean enemy = u.team != playerTeam;
                 if (enemy && !showEnemyUnits) continue;
                 if (!enemy && !showFriendlyUnits) continue;
+                if (enemy && checkFog && !fogControl.isVisible(playerTeam, u.x, u.y)) continue;
                 if (!viewRect.contains(u.x, u.y)) continue;
                 visibleUnits.add(u);
             }
@@ -304,6 +311,7 @@ public class BetterMiniMapFeature {
                 boolean enemy = build.team != playerTeam;
                 if (enemy && !showEnemyBuildings) continue;
                 if (!enemy && !showFriendlyBuildings) continue;
+                if (enemy && checkFog && !fogControl.isVisibleTile(playerTeam, build.tileX(), build.tileY())) continue;
                 if (!viewRect.contains(build.x, build.y)) continue;
                 visibleBuildings.add(build);
             }

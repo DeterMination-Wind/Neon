@@ -7,6 +7,7 @@ import arc.graphics.g2d.Fill;
 import arc.math.Mathf;
 import arc.struct.IntSet;
 import arc.util.Tmp;
+import mindustry.Vars;
 import mindustry.game.EventType.ClientLoadEvent;
 import mindustry.game.EventType.Trigger;
 import mindustry.gen.Building;
@@ -43,6 +44,11 @@ public class ColorTheDuctsMod extends Mod{
     private static final String keyHoverOnly = "ctd-hover-only";
     private static final String keyHoverLine = "ctd-hover-line";
     private static final String keyAlphaPercent = "ctd-alpha-percent";
+    private static final String keyPenetrateFog = "ctd-penetrate-fog";
+
+    private final ArrayDeque<Building> lineQueue = new ArrayDeque<>();
+    private final IntSet lineQueued = new IntSet();
+    private final IntSet lineVisited = new IntSet();
 
     public ColorTheDuctsMod(){
         Events.on(ClientLoadEvent.class, e -> {
@@ -51,6 +57,7 @@ public class ColorTheDuctsMod extends Mod{
             Core.settings.defaults(keyHoverOnly, false);
             Core.settings.defaults(keyHoverLine, false);
             Core.settings.defaults(keyAlphaPercent, 100);
+            Core.settings.defaults(keyPenetrateFog, false);
             if(!bekBundled) registerSettings();
         });
 
@@ -73,6 +80,7 @@ public class ColorTheDuctsMod extends Mod{
         table.checkPref(keyHoverOnly, false);
         table.checkPref(keyHoverLine, false);
         table.sliderPref(keyAlphaPercent, 100, 0, 100, 5, value -> value + "%");
+        table.checkPref(keyPenetrateFog, false);
     }
 
     private void drawLiquidSquares(){
@@ -85,62 +93,78 @@ public class ColorTheDuctsMod extends Mod{
         float alpha = Mathf.clamp(Core.settings.getInt(keyAlphaPercent, 100) / 100f, 0f, 1f);
         if(alpha <= 0.0001f) return;
 
+        boolean penetrateFog = Core.settings.getBool(keyPenetrateFog, false);
+
         Draw.z(Layer.blockOver + 0.1f);
         if(Core.settings.getBool(keyHoverOnly, false)){
             Building hovered = getHoveredBuilding();
             if(Core.settings.getBool(keyHoverLine, false)){
-                drawConnectedLine(hovered, scale, alpha);
+                drawConnectedLine(hovered, scale, alpha, penetrateFog);
             }else{
-                drawForBuilding(hovered, scale, alpha);
+                drawForBuilding(hovered, scale, alpha, penetrateFog);
             }
         }else{
-            Groups.build.each(build -> drawForBuilding(build, scale, alpha));
+            if(Core.camera != null){
+                Core.camera.bounds(Tmp.r1).grow(Vars.tilesize * 2f);
+                Groups.build.each(build -> {
+                    if(build == null || !Tmp.r1.contains(build.x, build.y)) return;
+                    drawForBuilding(build, scale, alpha, penetrateFog);
+                });
+            }else{
+                Groups.build.each(build -> drawForBuilding(build, scale, alpha, penetrateFog));
+            }
         }
         Draw.color();
     }
 
-    private void drawConnectedLine(Building start, float scale, float alpha){
+    private void drawConnectedLine(Building start, float scale, float alpha, boolean penetrateFog){
         if(start == null || !start.isValid() || start.block == null) return;
         if(!isLiquidDuct(start.block)) return;
+        if(!isVisibleInFog(start, penetrateFog)) return;
 
-        ArrayDeque<Building> queue = new ArrayDeque<>();
-        IntSet queued = new IntSet();
-        IntSet visited = new IntSet();
+        lineQueue.clear();
+        lineQueued.clear();
+        lineVisited.clear();
 
-        queue.add(start);
-        queued.add(start.pos());
+        lineQueue.add(start);
+        lineQueued.add(start.pos());
 
-        while(!queue.isEmpty()){
-            Building current = queue.pollFirst();
+        while(!lineQueue.isEmpty()){
+            Building current = lineQueue.pollFirst();
             if(current == null || !current.isValid() || current.block == null) continue;
 
             int pos = current.pos();
-            if(visited.contains(pos)) continue;
-            visited.add(pos);
+            if(lineVisited.contains(pos)) continue;
+            lineVisited.add(pos);
 
             if(!isLiquidDuct(current.block)) continue;
-            drawForBuilding(current, scale, alpha);
+            if(!isVisibleInFog(current, penetrateFog)) continue;
+            drawForBuilding(current, scale, alpha, penetrateFog);
 
-            collectBridgeLinks(current, queue, queued, visited);
+            collectBridgeLinks(current, lineQueue, lineQueued, lineVisited);
 
             for(int dir = 0; dir < 4; dir++){
                 Building nearby = current.nearby(dir);
                 if(nearby == null || !nearby.isValid() || nearby.block == null) continue;
                 if(!isLiquidDuct(nearby.block) || nearby.team != current.team) continue;
 
-                enqueueJunctionOpposite(current, nearby, queue, queued, visited);
-                enqueueJunctionOpposite(nearby, current, queue, queued, visited);
+                enqueueJunctionOpposite(current, nearby, lineQueue, lineQueued, lineVisited);
+                enqueueJunctionOpposite(nearby, current, lineQueue, lineQueued, lineVisited);
 
                 if(getTransferDestination(current, nearby) != null || getTransferDestination(nearby, current) != null){
-                    enqueueIfNeeded(nearby, queue, queued, visited);
+                    enqueueIfNeeded(nearby, lineQueue, lineQueued, lineVisited);
                 }
 
                 Building passthrough = getTransferDestination(current, nearby);
                 if(passthrough != null && passthrough != nearby){
-                    enqueueIfNeeded(passthrough, queue, queued, visited);
+                    enqueueIfNeeded(passthrough, lineQueue, lineQueued, lineVisited);
                 }
             }
         }
+
+        lineQueue.clear();
+        lineQueued.clear();
+        lineVisited.clear();
     }
 
     private void enqueueJunctionOpposite(Building from, Building junction, ArrayDeque<Building> queue, IntSet queued, IntSet visited){
@@ -248,9 +272,19 @@ public class ColorTheDuctsMod extends Mod{
         return world.buildWorld(Tmp.v1.x, Tmp.v1.y);
     }
 
-    private void drawForBuilding(Building build, float scale, float alpha){
+    private boolean isVisibleInFog(Building b, boolean penetrateFog){
+        if(b == null) return false;
+        if(Vars.state != null && Vars.state.rules != null && Vars.state.rules.fog && !penetrateFog){
+            if(Vars.fogControl == null || Vars.player == null || Vars.player.team() == null) return false;
+            return Vars.fogControl.isVisibleTile(Vars.player.team(), b.tileX(), b.tileY());
+        }
+        return true;
+    }
+
+    private void drawForBuilding(Building build, float scale, float alpha, boolean penetrateFog){
         if(build == null || !build.isValid() || build.block == null) return;
         if(!isLiquidDuct(build.block)) return;
+        if(!isVisibleInFog(build, penetrateFog)) return;
         if(build.liquids == null || build.liquids.currentAmount() <= 0.0001f) return;
 
         Liquid liquid = build.liquids.current();

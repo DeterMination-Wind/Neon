@@ -15,7 +15,7 @@ final class SpdbSettingsWidgets{
     }
 
     static float prefWidth(){
-        return Math.min(Core.graphics.getWidth() / 1.15f, 520f);
+        return Math.min((Core.scene != null ? Core.scene.getWidth() : Core.graphics.getWidth()) / 1.15f, 520f);
     }
 
     static final class HeaderSetting extends SettingsMenuDialog.SettingsTable.Setting{

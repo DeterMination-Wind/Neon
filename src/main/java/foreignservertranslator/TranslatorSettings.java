@@ -30,7 +30,8 @@ public final class TranslatorSettings{
 
         // Marker translation settings header
         table.row();
-        table.add(Core.bundle.get("fst.markerSettings", "Marker Translation")).left().growX().padTop(16f).padBottom(4f);
+        table.add(Core.bundle.get("setting.fst.markerSettings.name", Core.bundle.get("fst.markerSettings", "Marker Translation")))
+            .left().growX().minWidth(0f).wrap().padTop(16f).padBottom(4f);
         table.row();
 
         table.checkPref("fst.marker.openAiEnabled", false);
@@ -50,12 +51,12 @@ public final class TranslatorSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            table.table(Tex.button, row -> {
-                row.left().margin(10f);
-                row.add(title).left().growX().minWidth(0f).wrap();
-                row.label(() -> mask(Core.settings.getString(name, ""))).left().width(140f).padLeft(10f);
-                row.button("@fst.apiKey.edit", () -> showDialog(table)).width(120f).height(46f).padLeft(8f);
-            }).width(prefWidth()).padTop(4f).left();
+            table.table(Tex.button, box -> {
+                box.left().margin(10f);
+                box.add(title).left().growX().minWidth(0f).colspan(2).wrap().row();
+                box.label(() -> mask(Core.settings.getString(name, ""))).left().growX().minWidth(0f).wrap().padTop(6f);
+                box.button("@fst.apiKey.edit", () -> showDialog(table)).minWidth(96f).height(46f).padLeft(8f).padTop(6f);
+            }).growX().minWidth(0f).maxWidth(prefWidth()).padTop(4f).left();
             table.row();
         }
 
@@ -98,17 +99,18 @@ public final class TranslatorSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            table.table(Tex.button, row -> {
-                row.left().margin(10f);
-                row.add(title).left().growX().minWidth(0f).wrap();
+            table.table(Tex.button, box -> {
+                box.left().margin(10f);
+                box.add(title).left().growX().minWidth(0f).colspan(2).wrap().row();
 
-                TextButton select = row.button("", Styles.flatt, () -> showLanguageDialog(table))
-                    .width(300f).height(46f).padLeft(10f).get();
+                TextButton select = box.button("", Styles.flatt, () -> showLanguageDialog(table))
+                    .growX().minWidth(0f).height(46f).padTop(6f).get();
+                select.getLabel().setWrap(true);
                 select.update(() -> select.setText(LanguageCatalog.display(Core.settings.getString(name, def))));
 
-                row.button(Icon.refresh, Styles.emptyi, LanguageCatalog::refresh)
-                    .size(46f).padLeft(4f).tooltip("@fst.languages.refresh");
-            }).width(prefWidth()).padTop(4f).left();
+                box.button(Icon.refresh, Styles.emptyi, LanguageCatalog::refresh)
+                    .size(46f).padLeft(4f).padTop(6f).tooltip("@fst.languages.refresh");
+            }).growX().minWidth(0f).maxWidth(prefWidth()).padTop(4f).left();
             table.row();
         }
 
@@ -175,22 +177,22 @@ public final class TranslatorSettings{
         public void add(SettingsMenuDialog.SettingsTable table){
             table.table(Tex.button, box -> {
                 box.left().margin(10f);
-                box.add(title).left().growX().colspan(4).wrap().row();
-                box.add(Core.bundle.get("fst.tokens.kind")).left().padTop(8f).growX();
-                box.add(Core.bundle.get("fst.tokens.day")).center().padTop(8f).width(95f);
-                box.add(Core.bundle.get("fst.tokens.week")).center().padTop(8f).width(95f);
-                box.add(Core.bundle.get("fst.tokens.total")).center().padTop(8f).width(95f).row();
+                box.add(title).left().growX().minWidth(0f).colspan(4).wrap().row();
+                box.add(Core.bundle.get("fst.tokens.kind")).left().padTop(8f).growX().minWidth(0f);
+                box.add(Core.bundle.get("fst.tokens.day")).center().padTop(8f).padLeft(4f).growX().minWidth(0f);
+                box.add(Core.bundle.get("fst.tokens.week")).center().padTop(8f).padLeft(4f).growX().minWidth(0f);
+                box.add(Core.bundle.get("fst.tokens.total")).center().padTop(8f).padLeft(4f).growX().minWidth(0f).row();
 
-                box.add(Core.bundle.get("fst.tokens.input")).left().growX();
-                box.label(() -> format(TokenStats.snapshot().dayInput)).center().width(95f);
-                box.label(() -> format(TokenStats.snapshot().weekInput)).center().width(95f);
-                box.label(() -> format(TokenStats.snapshot().totalInput)).center().width(95f).row();
+                box.add(Core.bundle.get("fst.tokens.input")).left().growX().minWidth(0f);
+                box.label(() -> format(TokenStats.snapshot().dayInput)).center().padLeft(4f).growX().minWidth(0f);
+                box.label(() -> format(TokenStats.snapshot().weekInput)).center().padLeft(4f).growX().minWidth(0f);
+                box.label(() -> format(TokenStats.snapshot().totalInput)).center().padLeft(4f).growX().minWidth(0f).row();
 
-                box.add(Core.bundle.get("fst.tokens.output")).left().growX();
-                box.label(() -> format(TokenStats.snapshot().dayOutput)).center().width(95f);
-                box.label(() -> format(TokenStats.snapshot().weekOutput)).center().width(95f);
-                box.label(() -> format(TokenStats.snapshot().totalOutput)).center().width(95f).row();
-            }).width(prefWidth()).padTop(8f).left();
+                box.add(Core.bundle.get("fst.tokens.output")).left().growX().minWidth(0f);
+                box.label(() -> format(TokenStats.snapshot().dayOutput)).center().padLeft(4f).growX().minWidth(0f);
+                box.label(() -> format(TokenStats.snapshot().weekOutput)).center().padLeft(4f).growX().minWidth(0f);
+                box.label(() -> format(TokenStats.snapshot().totalOutput)).center().padLeft(4f).growX().minWidth(0f).row();
+            }).growX().minWidth(0f).maxWidth(prefWidth()).padTop(8f).left();
             table.row();
         }
 
@@ -206,12 +208,12 @@ public final class TranslatorSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            table.table(Tex.button, row -> {
-                row.left().margin(10f);
-                row.add(title).left().growX().minWidth(0f).wrap();
-                row.label(() -> mask(Core.settings.getString(name, ""))).left().width(140f).padLeft(10f);
-                row.button("@fst.apiKey.edit", () -> showDialog(table)).width(120f).height(46f).padLeft(8f);
-            }).width(prefWidth()).padTop(4f).left();
+            table.table(Tex.button, box -> {
+                box.left().margin(10f);
+                box.add(title).left().growX().minWidth(0f).colspan(2).wrap().row();
+                box.label(() -> mask(Core.settings.getString(name, ""))).left().growX().minWidth(0f).wrap().padTop(6f);
+                box.button("@fst.apiKey.edit", () -> showDialog(table)).minWidth(96f).height(46f).padLeft(8f).padTop(6f);
+            }).growX().minWidth(0f).maxWidth(prefWidth()).padTop(4f).left();
             table.row();
         }
 

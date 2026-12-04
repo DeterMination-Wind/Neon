@@ -388,7 +388,7 @@ def summarize_check(sm: SubMod, state: SourceState, lock_entry: dict) -> str:
 
 
 def read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8", errors="replace")
+    return path.read_text(encoding="utf-8-sig", errors="replace")
 
 
 def write_text(path: Path, text: str) -> None:
@@ -1050,7 +1050,7 @@ def parse_properties(text: str) -> Dict[str, str]:
         if "=" not in line:
             continue
         k, v = line.split("=", 1)
-        k = k.strip()
+        k = k.replace("\ufeff", "").strip()
         if not k:
             continue
         # java.util.Properties semantics: whitespace between the separator and the
@@ -1389,6 +1389,11 @@ def copy_sources(mod: SubMod, repo_dir: Path) -> None:
 def main(argv: List[str]) -> int:
     ap = argparse.ArgumentParser(description="Sync Neon with local sub-mod checkouts.")
     ap.add_argument("--check", action="store_true", help="Only check for updates; do not write files.")
+    ap.add_argument(
+        "--strict",
+        action="store_true",
+        help="In --check mode, return a non-zero exit code on dirty-workspace or changed-since-lock.",
+    )
     ap.add_argument("--force", action="store_true", help="Force rewrite even if lock matches.")
     ap.add_argument(
         "--only",
@@ -1418,6 +1423,7 @@ def main(argv: List[str]) -> int:
     lock_mods: dict = lock.get("mods", {})
 
     updated_any = False
+    strict_failures: List[str] = []
     resolved: List[Tuple[SubMod, Path, SourceState]] = []
 
     for sm in selected_mods:
@@ -1429,6 +1435,15 @@ def main(argv: List[str]) -> int:
         print(summarize_check(sm, state, lock_entry))
 
         if args.check:
+            synced_head = lock_entry.get("syncedHead") or lock_entry.get("head")
+            changed_since_lock = synced_head != state.workspace_head
+            if args.strict and (state.workspace_dirty or changed_since_lock):
+                reasons = []
+                if changed_since_lock:
+                    reasons.append("changed-since-lock")
+                if state.workspace_dirty:
+                    reasons.append("dirty-workspace")
+                strict_failures.append(f"[{sm.id}] {', '.join(reasons)}")
             continue
 
         # Always sync Java sources when writing to ensure extra helper files are included.
@@ -1439,6 +1454,12 @@ def main(argv: List[str]) -> int:
             updated_any = True
 
     if args.check:
+        if args.strict and strict_failures:
+            print(
+                "Strict check failed:\n" + "\n".join(f"  - {item}" for item in strict_failures),
+                file=sys.stderr,
+            )
+            return 1
         return 0
 
     if selected_ids:

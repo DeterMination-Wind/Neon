@@ -13,6 +13,7 @@ import arc.util.Tmp;
 import mindustry.graphics.Pal;
 import mindustry.world.Tile;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 
 import static mindustry.Vars.editor;
@@ -27,14 +28,21 @@ public class DraggableMirrorFilter extends MirrorFilter {
     private static boolean tileMethodResolved;
     private static boolean tileMethodFailed;
 
-    public float axisX = 0.5f;
-    public float axisY = 0.5f;
+    private static Field parentAxisXField;
+    private static Field parentAxisYField;
+    private static boolean parentAxisFieldsResolved;
+
+    // Fallback storage for pre-v160 Mindustry where MirrorFilter has no axisX/axisY fields.
+    // Intentionally differently named so it never shadows MirrorFilter.axisX / axisY on v160+.
+    private float fallbackAxisX = 0.5f;
+    private float fallbackAxisY = 0.5f;
 
     public static DraggableMirrorFilter fromMirror(MirrorFilter mirror) {
         DraggableMirrorFilter filter = new DraggableMirrorFilter();
         filter.seed = mirror.seed;
         filter.angle = mirror.angle;
         filter.rotate = mirror.rotate;
+        filter.setAxisNormalized(readAxisX(mirror), readAxisY(mirror));
         return filter;
     }
 
@@ -46,8 +54,8 @@ public class DraggableMirrorFilter extends MirrorFilter {
     @Override
     public void apply(GenerateInput in) {
         try {
-            float pivotX = axisCoord(axisX, in.width);
-            float pivotY = axisCoord(axisY, in.height);
+            float pivotX = axisCoord(axisXNorm(), in.width);
+            float pivotY = axisCoord(axisYNorm(), in.height);
 
             dir.trnsExact(angle - 90f, 1f);
             lineA.set(pivotX + dir.x, pivotY + dir.y);
@@ -114,16 +122,87 @@ public class DraggableMirrorFilter extends MirrorFilter {
     }
 
     public void setAxisNormalized(float x, float y) {
-        axisX = sanitizeNorm(x);
-        axisY = sanitizeNorm(y);
+        float nx = sanitizeNorm(x);
+        float ny = sanitizeNorm(y);
+        fallbackAxisX = nx;
+        fallbackAxisY = ny;
+        writeAxisX(this, nx);
+        writeAxisY(this, ny);
     }
 
     public float axisXNorm() {
-        return sanitizeNorm(axisX);
+        return sanitizeNorm(readAxisX(this));
     }
 
     public float axisYNorm() {
-        return sanitizeNorm(axisY);
+        return sanitizeNorm(readAxisY(this));
+    }
+
+    private static void resolveParentAxisFields() {
+        if (parentAxisFieldsResolved) return;
+        synchronized (DraggableMirrorFilter.class) {
+            if (parentAxisFieldsResolved) return;
+            parentAxisXField = findParentAxisField("axisX");
+            parentAxisYField = findParentAxisField("axisY");
+            parentAxisFieldsResolved = true;
+        }
+    }
+
+    private static Field findParentAxisField(String name) {
+        try {
+            Field field = MirrorFilter.class.getDeclaredField(name);
+            if (field.getType() != float.class) return null;
+            field.setAccessible(true);
+            return field;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static float readAxisX(MirrorFilter target) {
+        if (target == null) return 0.5f;
+        resolveParentAxisFields();
+        if (parentAxisXField != null) {
+            try {
+                return parentAxisXField.getFloat(target);
+            } catch (Throwable ignored) {
+            }
+        }
+        return target instanceof DraggableMirrorFilter ? ((DraggableMirrorFilter) target).fallbackAxisX : 0.5f;
+    }
+
+    private static float readAxisY(MirrorFilter target) {
+        if (target == null) return 0.5f;
+        resolveParentAxisFields();
+        if (parentAxisYField != null) {
+            try {
+                return parentAxisYField.getFloat(target);
+            } catch (Throwable ignored) {
+            }
+        }
+        return target instanceof DraggableMirrorFilter ? ((DraggableMirrorFilter) target).fallbackAxisY : 0.5f;
+    }
+
+    private static void writeAxisX(MirrorFilter target, float value) {
+        if (target == null) return;
+        resolveParentAxisFields();
+        if (parentAxisXField != null) {
+            try {
+                parentAxisXField.setFloat(target, value);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void writeAxisY(MirrorFilter target, float value) {
+        if (target == null) return;
+        resolveParentAxisFields();
+        if (parentAxisYField != null) {
+            try {
+                parentAxisYField.setFloat(target, value);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static void computePreviewRect(Image image, Rect out) {

@@ -4,10 +4,10 @@ import arc.Core;
 import arc.Events;
 import arc.scene.Element;
 import arc.scene.ui.Button;
+import arc.scene.ui.layout.Cell;
 import arc.scene.ui.layout.Table;
 import arc.util.Log;
 import mindustry.Vars;
-import mindustry.core.UI;
 import mindustry.game.EventType;
 import mindustry.mod.Mod;
 import mindustry.ui.MobileButton;
@@ -85,8 +85,30 @@ public class RandomMod extends Mod{
         if(bekBundled) bundledRandomEnabled = true;
     }
 
-    /** Bundled Random has no independent settings to add to Neon's settings page. */
+    /** Disables bundled Random presentation layers and restores vanilla dialogs/textures if active. */
+    public void disableBundledRandom(){
+        if(!bekBundled) return;
+        bundledRandomEnabled = false;
+        if(activeText || activeTexture){
+            resetWorld();
+        }
+    }
+
+    public boolean isBundledRandomEnabled(){
+        return bekBundled && bundledRandomEnabled;
+    }
+
+    /** Exposes opt-in toggle for the bundled main-menu button and allows reversible disable/reset. */
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
+        if(table == null) return;
+        table.checkPref(RandomSettings.BUNDLED_MENU_BUTTON, false, checked -> {
+            if(checked){
+                syncBundledMenuButton();
+            }else{
+                disableBundledRandom();
+                removeBundledMenuButton();
+            }
+        });
     }
 
     private void installBundledMenuButtonHook(){
@@ -94,15 +116,47 @@ public class RandomMod extends Mod{
         bundledMenuHooked = true;
 
         Events.on(EventType.ResizeEvent.class, event -> {
-            if(Core.app != null) Core.app.post(this::appendBundledMenuButton);
+            if(Core.app != null) Core.app.post(this::syncBundledMenuButton);
         });
 
-        appendBundledMenuButton();
-        if(Core.app != null) Core.app.post(this::appendBundledMenuButton);
+        syncBundledMenuButton();
+        if(Core.app != null) Core.app.post(this::syncBundledMenuButton);
+    }
+
+    private void syncBundledMenuButton(){
+        if(!bekBundled || Vars.headless || Core.scene == null) return;
+        if(RandomSettings.bundledMenuButtonEnabled()){
+            appendBundledMenuButton();
+        }else{
+            removeBundledMenuButton();
+        }
+    }
+
+    private void removeBundledMenuButton(){
+        if(Vars.headless || Core.scene == null) return;
+        Element found = Core.scene.find(element -> element instanceof Table && bundledMenuTableName.equals(element.name));
+        if(!(found instanceof Table)) return;
+
+        Table buttons = (Table)found;
+        Element target = null;
+        for(Element child : buttons.getChildren()){
+            if(bundledMenuButtonName.equals(child.name)){
+                target = child;
+                break;
+            }
+        }
+        if(target != null){
+            Cell<?> cell = buttons.getCell(target);
+            if(cell != null){
+                buttons.getCells().remove(cell);
+            }
+            target.remove();
+            buttons.invalidateHierarchy();
+        }
     }
 
     private void appendBundledMenuButton(){
-        if(!bekBundled || Vars.headless || Core.scene == null) return;
+        if(!bekBundled || !RandomSettings.bundledMenuButtonEnabled() || Vars.headless || Core.scene == null) return;
 
         Element found = Core.scene.find(element -> element instanceof Table && bundledMenuTableName.equals(element.name));
         if(!(found instanceof Table)) return;
@@ -113,8 +167,13 @@ public class RandomMod extends Mod{
         }
 
         Runnable callback = () -> {
-            enableBundledRandom();
-            if(ui != null) ui.showInfo("@random.bundled.hint");
+            if(bundledRandomEnabled){
+                disableBundledRandom();
+                if(ui != null) ui.showInfo("@random.bundled.disabled");
+            }else{
+                enableBundledRandom();
+                if(ui != null) ui.showInfo("@random.bundled.hint");
+            }
         };
 
         if(Vars.mobile){
@@ -126,6 +185,7 @@ public class RandomMod extends Mod{
             Button button = buttons.button("@random.bundled.button", mindustry.gen.Icon.refresh, Styles.flatToggleMenut, callback)
                 .marginLeft(11f).get();
             button.name = bundledMenuButtonName;
+            button.update(() -> button.setChecked(bundledRandomEnabled));
             buttons.row();
         }
     }

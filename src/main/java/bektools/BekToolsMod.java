@@ -2,6 +2,7 @@ package bektools;
 
 import arc.Core;
 import arc.Events;
+import arc.files.Fi;
 import arc.func.Cons;
 import arc.graphics.g2d.TextureRegion;
 import arc.scene.style.Drawable;
@@ -9,6 +10,9 @@ import arc.scene.style.TextureRegionDrawable;
 import arc.struct.Seq;
 import arc.util.CommandHandler;
 import arc.util.Log;
+import arc.util.Strings;
+import arc.util.Time;
+import arc.util.io.PropertiesUtils;
 import bektools.profiler.NeonProfilerFeature;
 import bektools.ui.NeonSettingsContext;
 import bektools.ui.NeonSettingsHostSetting;
@@ -40,9 +44,11 @@ import logicsugar.LogicSugarMod;
 import lockattack.LockAttackMod;
 import mindustry.Vars;
 import mindustry.game.EventType.ClientLoadEvent;
+import mindustry.game.EventType.WorldLoadEvent;
 import mindustry.gen.Icon;
 import mindustry.mod.Mod;
 import mindustry.mod.Mods;
+import mindustry.ui.dialogs.BaseDialog;
 import mindustry.ui.dialogs.SettingsMenuDialog;
 import modupdater.ModUpdaterMod;
 import patchviewer.PatchViewerMod;
@@ -58,10 +64,14 @@ import tripwire.TripwireMod;
 import tripwire.TripwireInput;
 import whousesthisbuilding.WhoUsesThisBuildingMod;
 
+import java.io.Reader;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
-import java.util.Map;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 import static mindustry.Vars.ui;
@@ -150,7 +160,8 @@ public class BekToolsMod extends Mod{
         moduleGates.put(moduleColorTheDucts, new ModuleGate("ctd-enabled", false, false));
         moduleGates.put(moduleLogicSugar, new ModuleGate("ls-enabled", true, true));
         moduleGates.put(moduleBetterMiniMap, new ModuleGate("mmplus-enabled", false, false));
-        moduleGates.put(moduleServerPlayerDatabase, new ModuleGate("spdb-enabled", true, true));
+        // High-overhead player tracking & chat interception: opt-in by default.
+        moduleGates.put(moduleServerPlayerDatabase, new ModuleGate("spdb-enabled", false, true));
         moduleGates.put(moduleBetterMapEditor, new ModuleGate("bme-enabled", true, true));
         moduleGates.put(moduleBetterProjectorOverlay, new ModuleGate("bpo-enabled", true, false));
         moduleGates.put(moduleBetterLogisticsSpeed, new ModuleGate("bls-enabled", true, false));
@@ -163,12 +174,80 @@ public class BekToolsMod extends Mod{
         moduleGates.put(moduleTripwire, new ModuleGate("tw-enabled", true, true));
         moduleGates.put(moduleBetterPolyAi, new ModuleGate("bpa-enabled", false, false));
         moduleGates.put(moduleAdvancedReplace, new ModuleGate("ar-enabled", true, true));
-        moduleGates.put(moduleRandom, new ModuleGate("random-enabled", true, true));
+        // Prank main-menu button with no settings: opt-in by default.
+        moduleGates.put(moduleRandom, new ModuleGate("random-enabled", false, true));
         moduleGates.put(moduleLockAttack, new ModuleGate("lockattack-enabled", true, true));
         moduleGates.put(moduleBuildXray, new ModuleGate("bx-enabled", true, false));
         moduleGates.put(moduleOverlayCompatBridge, new ModuleGate("ocb-enabled", true, true));
         moduleGates.put(moduleProfiler, new ModuleGate("neon-profiler-enabled", false, false));
     }
+
+    private static final class StandaloneModMatcher{
+        final String packagePrefix;
+        final String[] normalizedNames;
+
+        StandaloneModMatcher(String packagePrefix, String... normalizedNames){
+            this.packagePrefix = packagePrefix;
+            this.normalizedNames = normalizedNames;
+        }
+    }
+
+    private static final class FogPenetrationEntry{
+        final String moduleId;
+        final String settingKey;
+        final String titleKey;
+        final String titleFallback;
+
+        FogPenetrationEntry(String moduleId, String settingKey, String titleKey, String titleFallback){
+            this.moduleId = moduleId;
+            this.settingKey = settingKey;
+            this.titleKey = titleKey;
+            this.titleFallback = titleFallback;
+        }
+    }
+
+    private static final Map<String, StandaloneModMatcher> standaloneMatchers = new LinkedHashMap<>();
+    private static final FogPenetrationEntry[] fogPenetrationEntries = {
+        new FogPenetrationEntry(modulePgmm, "pgmm-penetrate-fog", "bektools.section.pgmm", "Power Grid Minimap"),
+        new FogPenetrationEntry(moduleTripwire, "tripwire-penetrate-fog", "bektools.section.tw", "Tripwire"),
+        new FogPenetrationEntry(moduleBetterMiniMap, "mmplus-penetrate-fog", "bektools.section.bmm", "betterMiniMap"),
+        new FogPenetrationEntry(moduleStealthPath, "sp-penetrate-fog", "bektools.section.sp", "Stealth Path"),
+        new FogPenetrationEntry(moduleColorTheDucts, "ctd-penetrate-fog", "bektools.section.ctd", "Color-the-ducts")
+    };
+
+    static{
+        standaloneMatchers.put(modulePgmm, new StandaloneModMatcher("powergridminimap.", "powergridminimap", "pgmm"));
+        standaloneMatchers.put(moduleStealthPath, new StandaloneModMatcher("stealthpath.", "stealthpath"));
+        standaloneMatchers.put(moduleRadialBuildMenu, new StandaloneModMatcher("radialbuildmenu.", "radialbuildmenu"));
+        standaloneMatchers.put(moduleBetterRtsFormation, new StandaloneModMatcher("betterrtsformation.", "betterrtsformation"));
+        standaloneMatchers.put(moduleSmartPlacement, new StandaloneModMatcher("smartplacement.", "smartplacement", "lineoverwrite"));
+        standaloneMatchers.put(moduleHideWhatProcessorsShow, new StandaloneModMatcher("hidewhatprocessorsshow.", "hidewhatprocessorsshow"));
+        standaloneMatchers.put(modulePatrolCancel, new StandaloneModMatcher("patrolcancel.", "patrolcancel"));
+        standaloneMatchers.put(moduleBetterTerrainGen, new StandaloneModMatcher("betterterraingen.", "betterterraingenv2", "betterterraingen"));
+        standaloneMatchers.put(moduleAutoPruner, new StandaloneModMatcher("autopruner.", "autopruner"));
+        standaloneMatchers.put(moduleColorTheDucts, new StandaloneModMatcher("colortheducts.", "colortheducts"));
+        standaloneMatchers.put(moduleLogicSugar, new StandaloneModMatcher("logicsugar.", "logicsugar"));
+        standaloneMatchers.put(moduleBetterMiniMap, new StandaloneModMatcher("betterminimap.", "betterminimap", "minimapplus"));
+        standaloneMatchers.put(moduleBetterLogisticsSpeed, new StandaloneModMatcher("betterlogisticsspeed.", "betterlogisticsspeed"));
+        standaloneMatchers.put(moduleBetterHotKey, new StandaloneModMatcher("betterhotkey.", "betterhotkey", "betterhotkeys"));
+        standaloneMatchers.put(moduleModUpdater, new StandaloneModMatcher("modupdater.", "modupdater"));
+        standaloneMatchers.put(moduleServerPlayerDatabase, new StandaloneModMatcher("serverplayerdatabase.", "serverplayerdatabase", "spdb"));
+        standaloneMatchers.put(moduleBetterMapEditor, new StandaloneModMatcher("bettermapeditor.", "bettermapeditor"));
+        standaloneMatchers.put(moduleBetterProjectorOverlay, new StandaloneModMatcher("betterprojectoroverlay.", "betterprojectoroverlay"));
+        standaloneMatchers.put(moduleWhoUsesThisBuilding, new StandaloneModMatcher("whousesthisbuilding.", "whousesthisbuilding"));
+        standaloneMatchers.put(modulePatchViewer, new StandaloneModMatcher("patchviewer.", "patchviewer"));
+        standaloneMatchers.put(modulePinyinSearchSupport, new StandaloneModMatcher("pinyinsearchsupport.", "pinyinsearchsupport"));
+        standaloneMatchers.put(moduleForeignServerTranslator, new StandaloneModMatcher("foreignservertranslator.", "foreignservertranslator"));
+        standaloneMatchers.put(moduleTripwire, new StandaloneModMatcher("tripwire.", "tripwire"));
+        standaloneMatchers.put(moduleBetterPolyAi, new StandaloneModMatcher("betterpolyai.", "betterpolyai"));
+        standaloneMatchers.put(moduleAdvancedReplace, new StandaloneModMatcher("advancedreplace.", "advancedreplace"));
+        standaloneMatchers.put(moduleRandom, new StandaloneModMatcher("random.", "random"));
+        standaloneMatchers.put(moduleLockAttack, new StandaloneModMatcher("lockattack.", "lockattack"));
+        standaloneMatchers.put(moduleOverlayCompatBridge, new StandaloneModMatcher("overlaycompat.", "overlaycompatbridge"));
+        standaloneMatchers.put(moduleBuildXray, new StandaloneModMatcher("buildxray.", "buildxray"));
+    }
+
+    private static volatile Map<String, String> lastStandaloneConflicts = Collections.emptyMap();
 
     private static boolean moduleEnabled(String moduleId){
         ModuleGate gate = moduleGates.get(moduleId);
@@ -180,6 +259,8 @@ public class BekToolsMod extends Mod{
 
     private final Map<String, Throwable> moduleFailures = new LinkedHashMap<>();
     private final Set<String> gatedModules = new LinkedHashSet<>();
+    private final Map<String, String> standaloneConflicts = new LinkedHashMap<>();
+    private BaseDialog fogGuardDialog;
 
     private final PowerGridMinimapMod pgmm;
     private final StealthPathMod stealthPath;
@@ -217,10 +298,10 @@ public class BekToolsMod extends Mod{
         this(
             vanillaOverlayUi(),
             MarkerBridge.UNSUPPORTED,
-            PowerGridMinimapMod::new,
-            StealthPathMod::new,
-            RadialBuildMenuMod::new,
-            ServerPlayerDataBaseMod::new,
+            null,
+            null,
+            null,
+            null,
             BetterProjectorOverlayMod::new,
             BetterHotKeyMod::new,
             null
@@ -240,6 +321,10 @@ public class BekToolsMod extends Mod{
     ){
         Log.info("Neon: runtime = " + (LegacyMindustryXGuard.isMindustryXRuntime() ? "MindustryX" : "vanilla") + " (core marker mindustryX.VarsX).");
         DataImagePackerCompat.installHooks();
+        detectStandaloneConflicts();
+
+        OverlayUiBridge effectiveOverlayUi = overlayUi != null ? overlayUi : OverlayUiBridge.UNSUPPORTED;
+        MarkerBridge effectiveMarkerBridge = markerBridge != null ? markerBridge : MarkerBridge.UNSUPPORTED;
 
         markBundled(modulePgmm, () -> PowerGridMinimapMod.bekBundled = true);
         markBundled(moduleStealthPath, () -> StealthPathMod.bekBundled = true);
@@ -279,10 +364,10 @@ public class BekToolsMod extends Mod{
         // and a failed module falls back to the frozen embedded copy. Tell the bridge probe which
         // of those happened before its first use locks the delegate.
         overlayCompatBridge = initializeModule(moduleOverlayCompatBridge, OverlayCompatBridgeMod::new);
-        OverlayUiBridge.setBundledOverlayActive(overlayCompatBridge != null);
-        pgmm = initializeModule(modulePgmm, pgmmSupplier);
-        stealthPath = initializeModule(moduleStealthPath, stealthPathSupplier);
-        radialBuildMenu = initializeModule(moduleRadialBuildMenu, radialBuildMenuSupplier);
+        OverlayUiBridge.setBundledOverlayActive(overlayCompatBridge != null || isModuleConflicted(moduleOverlayCompatBridge));
+        pgmm = initializeModule(modulePgmm, pgmmSupplier != null ? pgmmSupplier : () -> new PowerGridMinimapMod(effectiveMarkerBridge, effectiveOverlayUi){});
+        stealthPath = initializeModule(moduleStealthPath, stealthPathSupplier != null ? stealthPathSupplier : () -> new StealthPathMod(effectiveOverlayUi){});
+        radialBuildMenu = initializeModule(moduleRadialBuildMenu, radialBuildMenuSupplier != null ? radialBuildMenuSupplier : () -> new RadialBuildMenuMod(effectiveOverlayUi){});
         betterRtsFormation = initializeModule(moduleBetterRtsFormation, () -> {
             BetterRTSFormationMod mod = new BetterRTSFormationMod();
             mod.init();
@@ -324,7 +409,7 @@ public class BekToolsMod extends Mod{
             mod.init();
             return mod;
         });
-        serverPlayerDataBase = initializeModule(moduleServerPlayerDatabase, serverPlayerDataBaseSupplier);
+        serverPlayerDataBase = initializeModule(moduleServerPlayerDatabase, serverPlayerDataBaseSupplier != null ? serverPlayerDataBaseSupplier : () -> new ServerPlayerDataBaseMod(effectiveOverlayUi){});
         betterMapEditor = initializeModule(moduleBetterMapEditor, () -> {
             BetterMapEditorMod mod = new BetterMapEditorMod();
             mod.init();
@@ -336,7 +421,7 @@ public class BekToolsMod extends Mod{
             return mod;
         });
         betterLogisticsSpeed = initializeModule(moduleBetterLogisticsSpeed, () -> {
-            LongWindowFlowFeature.configureOverlayUi(overlayUi);
+            LongWindowFlowFeature.configureOverlayUi(effectiveOverlayUi);
             BetterLogisticsSpeedMod mod = new BetterLogisticsSpeedMod();
             mod.init();
             return mod;
@@ -367,7 +452,7 @@ public class BekToolsMod extends Mod{
             mod.init();
             return mod;
         });
-        tripwire = initializeModule(moduleTripwire, tripwireSupplier != null ? tripwireSupplier : () -> new TripwireMod(overlayUi));
+        tripwire = initializeModule(moduleTripwire, tripwireSupplier != null ? tripwireSupplier : () -> new TripwireMod(effectiveOverlayUi));
         betterPolyAi = initializeModule(moduleBetterPolyAi, () -> {
             BetterPolyAiMod mod = new BetterPolyAiMod();
             mod.init();
@@ -398,15 +483,15 @@ public class BekToolsMod extends Mod{
         // Global UI/event features are initialized only after every bundled module has
         // been isolated, so a later module failure cannot leave a profiler ghost window.
         initializeFeature(moduleCustomMarker, () -> {
-            CustomMarkerFeature.configureCompat(overlayUi, markerBridge);
+            CustomMarkerFeature.configureCompat(effectiveOverlayUi, effectiveMarkerBridge);
             CustomMarkerFeature.init();
         });
         initializeFeature(moduleScreenshot, () -> {
-            BetterScreenShotFeature.configureOverlayUi(overlayUi);
+            BetterScreenShotFeature.configureOverlayUi(effectiveOverlayUi);
             BetterScreenShotFeature.init();
         });
         initializeFeature(moduleProfiler, () -> {
-            NeonProfilerFeature.configureOverlayUi(overlayUi);
+            NeonProfilerFeature.configureOverlayUi(effectiveOverlayUi);
             NeonProfilerFeature.init();
         });
 
@@ -424,10 +509,240 @@ public class BekToolsMod extends Mod{
                 }catch(Throwable t){
                     Log.err("Neon: failed to register unified settings.", t);
                 }
+                if(!standaloneConflicts.isEmpty()){
+                    Time.runTask(30f, this::showStandaloneConflictToast);
+                }
+            });
+            Events.on(WorldLoadEvent.class, e -> {
+                try{
+                    checkMultiplayerFogPenetration();
+                }catch(Throwable t){
+                    Log.err("Neon: multiplayer fog self-check failed.", t);
+                }
             });
         }catch(Throwable t){
             Log.err("Neon: failed to register the client-load entry point; bundled modules remain isolated.", t);
         }
+    }
+
+    @Override
+    public void init(){
+        mergeLocalizedBundle();
+    }
+
+    /**
+     * Re-applies Neon's Chinese bundle on Android 7+ where Locale.toString() includes ICU script
+     * tags such as zh_CN_#Hans / zh_TW_#Hant, causing Mindustry's Mods.buildFiles() lookup to miss
+     * bundles/bundle_zh_CN.properties and bundles/bundle_zh_TW.properties.
+     */
+    private void mergeLocalizedBundle(){
+        try{
+            if(Vars.mods == null || Core.bundle == null) return;
+            Locale locale = Core.bundle.getLocale() != null ? Core.bundle.getLocale() : Locale.getDefault();
+            if(locale == null || !"zh".equalsIgnoreCase(locale.getLanguage())) return;
+            if(locale.getScript().isEmpty() && !locale.toString().contains("#")) return;
+
+            Mods.LoadedMod self = resolveSelfMod();
+            if(self == null || self.root == null) return;
+            Fi folder = self.root.child("bundles");
+            if(!folder.exists()) return;
+
+            String country = locale.getCountry();
+            boolean traditional = "Hant".equalsIgnoreCase(locale.getScript())
+                || "TW".equalsIgnoreCase(country)
+                || "HK".equalsIgnoreCase(country)
+                || "MO".equalsIgnoreCase(country);
+            String[] candidates = traditional
+                ? new String[]{"bundle_zh_TW.properties", "bundle_zh_CN.properties"}
+                : new String[]{"bundle_zh_CN.properties"};
+
+            for(String name : candidates){
+                Fi file = folder.child(name);
+                if(file.exists()){
+                    try(Reader reader = file.reader()){
+                        PropertiesUtils.load(Core.bundle.getProperties(), reader);
+                    }
+                    Log.info("Neon: merged 'bundles/@' into Core.bundle for locale '@'.", name, locale);
+                    return;
+                }
+            }
+        }catch(Throwable t){
+            Log.err("Neon: failed to merge localized Chinese bundle.", t);
+        }
+    }
+
+    private Mods.LoadedMod resolveSelfMod(){
+        if(Vars.mods == null) return null;
+        Mods.LoadedMod direct = Vars.mods.getMod(getClass());
+        if(direct != null) return direct;
+        for(Mods.LoadedMod loaded : Vars.mods.list()){
+            if(loaded != null && (loaded.main == this || loaded.main instanceof BekToolsMod)){
+                return loaded;
+            }
+        }
+        return null;
+    }
+
+    public Map<String, String> getStandaloneConflicts(){
+        return Collections.unmodifiableMap(standaloneConflicts);
+    }
+
+    public static Map<String, String> getLastStandaloneConflicts(){
+        return lastStandaloneConflicts;
+    }
+
+    private void detectStandaloneConflicts(){
+        standaloneConflicts.clear();
+        if(Vars.mods == null || Vars.mods.list() == null){
+            lastStandaloneConflicts = Collections.emptyMap();
+            return;
+        }
+        for(Mods.LoadedMod loaded : Vars.mods.list()){
+            if(loaded == null || !loaded.enabled()) continue;
+            if(isSelfMod(loaded)) continue;
+
+            String moduleId = matchStandaloneModule(loaded);
+            if(moduleId == null || standaloneConflicts.containsKey(moduleId)) continue;
+
+            String displayName = loaded.meta != null && loaded.meta.displayName != null && !loaded.meta.displayName.isEmpty()
+                ? Strings.stripColors(loaded.meta.displayName)
+                : loaded.name;
+            standaloneConflicts.put(moduleId, displayName);
+            Log.warn("Neon: detected enabled standalone mod '@' conflicting with bundled module '@'; skipping bundled initialization.", displayName, moduleId);
+        }
+        lastStandaloneConflicts = standaloneConflicts.isEmpty()
+            ? Collections.emptyMap()
+            : Collections.unmodifiableMap(new LinkedHashMap<>(standaloneConflicts));
+    }
+
+    private boolean isSelfMod(Mods.LoadedMod loaded){
+        if(loaded.main == this || loaded.main instanceof BekToolsMod) return true;
+        if(loaded.meta != null && loaded.meta.main != null && loaded.meta.main.startsWith("bektools.")) return true;
+        return false;
+    }
+
+    private static String matchStandaloneModule(Mods.LoadedMod loaded){
+        String mainClass = loaded.meta != null && loaded.meta.main != null ? loaded.meta.main.trim() : "";
+        String normName = normalizeModToken(loaded.name);
+        String normMetaName = loaded.meta != null ? normalizeModToken(loaded.meta.name) : "";
+        String normDisplay = loaded.meta != null ? normalizeModToken(Strings.stripColors(loaded.meta.displayName)) : "";
+
+        for(Map.Entry<String, StandaloneModMatcher> entry : standaloneMatchers.entrySet()){
+            StandaloneModMatcher matcher = entry.getValue();
+            if(!mainClass.isEmpty() && mainClass.startsWith(matcher.packagePrefix)){
+                return entry.getKey();
+            }
+            for(String candidate : matcher.normalizedNames){
+                if(candidate.equals(normName) || candidate.equals(normMetaName) || candidate.equals(normDisplay)){
+                    return entry.getKey();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String normalizeModToken(String raw){
+        if(raw == null || raw.isEmpty()) return "";
+        StringBuilder out = new StringBuilder(raw.length());
+        for(int i = 0; i < raw.length(); i++){
+            char c = raw.charAt(i);
+            if(Character.isLetterOrDigit(c)){
+                out.append(Character.toLowerCase(c));
+            }
+        }
+        return out.toString();
+    }
+
+    private void showStandaloneConflictToast(){
+        if(Vars.headless || ui == null || standaloneConflicts.isEmpty()) return;
+        String joined = String.join(", ", standaloneConflicts.values());
+        String msg = Core.bundle != null && Core.bundle.has("bektools.conflict.toast")
+            ? Core.bundle.format("bektools.conflict.toast", joined)
+            : (isChineseLocale()
+                ? "[accent]Neon：检测到已启用的独立同源模组（" + joined + "），已自动跳过内置重复模块。[]"
+                : "[accent]Neon: detected enabled standalone mod(s) (" + joined + "); skipped duplicate built-in module(s).[]");
+        ui.showInfoToast(msg, 8f);
+    }
+
+    private void checkMultiplayerFogPenetration(){
+        if(Vars.headless || Vars.net == null || !Vars.net.active()) return;
+        if(Vars.state == null || Vars.state.rules == null || !Vars.state.rules.fog) return;
+        if(Core.settings == null || ui == null) return;
+
+        List<FogPenetrationEntry> active = new ArrayList<>();
+        for(FogPenetrationEntry entry : fogPenetrationEntries){
+            if(!isFogModuleActive(entry.moduleId)) continue;
+            if(Core.settings.getBool(entry.settingKey, false)){
+                active.add(entry);
+            }
+        }
+        if(active.isEmpty()) return;
+
+        Core.app.post(() -> showFogPenetrationWarningDialog(active));
+    }
+
+    private boolean isFogModuleActive(String moduleId){
+        if(modulePgmm.equals(moduleId)) return pgmm != null;
+        if(moduleTripwire.equals(moduleId)) return tripwire != null;
+        if(moduleBetterMiniMap.equals(moduleId)) return betterMiniMap != null;
+        if(moduleStealthPath.equals(moduleId)) return stealthPath != null;
+        if(moduleColorTheDucts.equals(moduleId)) return colorTheDucts != null;
+        return false;
+    }
+
+    private void showFogPenetrationWarningDialog(List<FogPenetrationEntry> activeEntries){
+        if(ui == null || activeEntries.isEmpty()) return;
+        if(fogGuardDialog != null && fogGuardDialog.isShown()){
+            fogGuardDialog.hide();
+        }
+
+        boolean zh = isChineseLocale();
+        String title = Core.bundle != null && Core.bundle.has("bektools.fogguard.title")
+            ? Core.bundle.get("bektools.fogguard.title")
+            : (zh ? "多人迷雾公平性提醒" : "Multiplayer Fog Fairness Warning");
+        BaseDialog dialog = new BaseDialog(title);
+        fogGuardDialog = dialog;
+
+        StringBuilder listText = new StringBuilder();
+        for(FogPenetrationEntry entry : activeEntries){
+            String modTitle = Core.bundle != null ? Core.bundle.get(entry.titleKey, entry.titleFallback) : entry.titleFallback;
+            if(listText.length() > 0) listText.append('\n');
+            listText.append("• ").append(modTitle).append(" (").append(entry.settingKey).append(')');
+        }
+
+        String header = Core.bundle != null && Core.bundle.has("bektools.fogguard.message")
+            ? Core.bundle.get("bektools.fogguard.message")
+            : (zh
+                ? "当前处于开启战争迷雾的多人房间，但以下已启用模块仍开启了迷雾穿透开关："
+                : "You joined a multiplayer fog-of-war match with fog penetration enabled on:");
+
+        dialog.cont.margin(16f);
+        dialog.cont.add("[scarlet]" + header + "[]").width(520f).wrap().left().row();
+        dialog.cont.add(listText.toString()).width(520f).wrap().left().padTop(10f).row();
+
+        String disableLabel = Core.bundle != null && Core.bundle.has("bektools.fogguard.disableall")
+            ? Core.bundle.get("bektools.fogguard.disableall")
+            : (zh ? "一键关闭全部迷雾穿透" : "Disable All Fog Penetration");
+        dialog.buttons.defaults().size(240f, 54f).pad(6f);
+        dialog.buttons.button(disableLabel, Icon.cancel, () -> {
+            for(FogPenetrationEntry entry : fogPenetrationEntries){
+                Core.settings.put(entry.settingKey, false);
+            }
+            try{
+                Core.settings.forceSave();
+            }catch(Throwable t){
+                Log.warn("Neon: failed to forceSave after disabling fog penetration.", t);
+            }
+            dialog.hide();
+            String doneMsg = Core.bundle != null && Core.bundle.has("bektools.fogguard.disabled")
+                ? Core.bundle.get("bektools.fogguard.disabled")
+                : (zh ? "Neon：已关闭全部迷雾穿透开关。" : "Neon: disabled all fog penetration switches.");
+            ui.showInfoToast(doneMsg, 4f);
+        });
+        dialog.buttons.button("@close", Icon.ok, dialog::hide);
+        dialog.closeOnBack();
+        dialog.show();
+        dialog.toFront();
     }
 
     private static OverlayUiBridge vanillaOverlayUi(){
@@ -451,7 +766,7 @@ public class BekToolsMod extends Mod{
     }
 
     private void markBundled(String moduleId, Runnable action){
-        if(isModuleGatedOut(moduleId) || isModuleFailed(moduleId)) return;
+        if(isModuleConflicted(moduleId) || isModuleGatedOut(moduleId) || isModuleFailed(moduleId)) return;
         try{
             action.run();
         }catch(Throwable t){
@@ -460,7 +775,7 @@ public class BekToolsMod extends Mod{
     }
 
     private <T> T initializeModule(String moduleId, ModSupplier<T> initializer){
-        if(isModuleGatedOut(moduleId) || isModuleFailed(moduleId)) return null;
+        if(isModuleConflicted(moduleId) || isModuleGatedOut(moduleId) || isModuleFailed(moduleId)) return null;
         try{
             T module = initializer.get();
             if(module == null){
@@ -474,12 +789,16 @@ public class BekToolsMod extends Mod{
     }
 
     private void initializeFeature(String moduleId, Runnable initializer){
-        if(isModuleGatedOut(moduleId) || isModuleFailed(moduleId)) return;
+        if(isModuleConflicted(moduleId) || isModuleGatedOut(moduleId) || isModuleFailed(moduleId)) return;
         try{
             initializer.run();
         }catch(Throwable t){
             recordModuleFailure(moduleId, t);
         }
+    }
+
+    private boolean isModuleConflicted(String moduleId){
+        return standaloneConflicts.containsKey(moduleId);
     }
 
     /**
@@ -682,7 +1001,7 @@ public class BekToolsMod extends Mod{
         entries.add(moduleEntry(moduleBetterTerrainGen, NeonSettingsTab.LOGIC_EDITOR, betterTerrainGen != null, "bektools.section.btg", "Better Terrain Gen V2", Icon.map, true, "@bektools.section.btg.none", st -> betterTerrainGen.bekBuildSettings(st), null));
         entries.add(moduleEntry(moduleBetterMapEditor, NeonSettingsTab.LOGIC_EDITOR, betterMapEditor != null, "bektools.section.bme", "Better Map Editor", Icon.map, false, "@bektools.section.bme.none", null, null));
         entries.add(moduleEntry(modulePatchViewer, NeonSettingsTab.LOGIC_EDITOR, patchViewer != null, "bektools.section.pv", "PatchViewer", Icon.list, true, null, st -> patchViewer.bekBuildSettings(st), null));
-        entries.add(moduleEntry(moduleRandom, NeonSettingsTab.LOGIC_EDITOR, random != null, "bektools.section.random", "Random", Icon.effect, true, "@bektools.section.random.none", st -> random.bekBuildSettings(st), null));
+        entries.add(moduleEntry(moduleRandom, NeonSettingsTab.LOGIC_EDITOR, random != null, "bektools.section.random", "Random", Icon.effect, false, "@bektools.section.random.none", null, null));
 
         // Tools & Core (8)
         entries.add(moduleEntry(moduleBetterHotKey, NeonSettingsTab.TOOLS_CORE, betterHotKey != null, "bektools.section.bhk", "Better HotKey", Icon.settingsSmall, true, null, st -> betterHotKey.bekBuildSettings(st), null));
@@ -697,11 +1016,21 @@ public class BekToolsMod extends Mod{
         return entries;
     }
 
-    private static void openFeedback(){
-        String locale = Core.settings.getString("locale", "default");
+    private static boolean isChineseLocale(){
+        if(Core.bundle != null && Core.bundle.getLocale() != null){
+            String lang = Core.bundle.getLocale().getLanguage();
+            if(lang != null && !lang.isEmpty()){
+                return "zh".equalsIgnoreCase(lang);
+            }
+        }
+        String locale = Core.settings != null ? Core.settings.getString("locale", "default") : "default";
         if(locale == null || locale.isEmpty() || "default".equalsIgnoreCase(locale)){
             locale = Locale.getDefault().toString();
         }
-        Core.app.openURI(locale.toLowerCase(Locale.ROOT).startsWith("zh") ? feedbackChineseUrl : feedbackDiscordUrl);
+        return locale.toLowerCase(Locale.ROOT).startsWith("zh");
+    }
+
+    private static void openFeedback(){
+        Core.app.openURI(isChineseLocale() ? feedbackChineseUrl : feedbackDiscordUrl);
     }
 }

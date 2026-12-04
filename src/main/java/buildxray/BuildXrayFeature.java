@@ -202,8 +202,33 @@ public class BuildXrayFeature{
     public static void init(){
         // Kept on the upstream name and category so the display key stays the upstream one
         // (keybind.build-xray.peek.name); only the settings keys use the Neon bx-* naming.
-        peekKey = KeyBind.add("build-xray.peek", KeyCode.altLeft, "build-xray");
+        peekKey = KeyBind.add("build-xray.peek", KeyCode.unset, "build-xray");
+        Events.on(EventType.WorldLoadEvent.class, event -> resetState());
+        Events.on(EventType.ResetEvent.class, event -> resetState());
+        Events.on(EventType.DisposeEvent.class, event -> disposeResources());
         Events.run(EventType.Trigger.draw, BuildXrayFeature::draw);
+    }
+
+    private static void resetState(){
+        fadeProgress = 0f;
+        transProgress = 0f;
+        areaShape.reset();
+        circleShape.reset();
+        areaMaskFrame = circleMaskFrame = -1L;
+        planList.clear();
+        planAreaPresent = false;
+        logicAreaPresent = false;
+    }
+
+    private static void disposeResources(){
+        if(screenBuffer != null){
+            screenBuffer.dispose();
+            screenBuffer = null;
+        }
+        if(transShader != null){
+            transShader.dispose();
+            transShader = null;
+        }
     }
 
     public static void buildSettings(SettingsMenuDialog.SettingsTable table){

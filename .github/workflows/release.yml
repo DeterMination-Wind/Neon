@@ -35,7 +35,6 @@ jobs:
           tag="${GITHUB_REF_NAME}"
           version_code="$(python3 tools/neon_version.py --code "$tag")"
           release_name="$(python3 tools/neon_version.py --release-name "$tag")"
-          python3 tools/neon_version.py --set-files "$version_code"
           python3 tools/neon_version.py --check-files "$version_code"
 
           is_prerelease=false
@@ -70,6 +69,17 @@ jobs:
           yes | "$sdkmanager" --licenses > /dev/null 2>&1 || true
           "$sdkmanager" "platform-tools" "platforms;android-34" "build-tools;34.0.0"
 
+      - name: Run regression tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          gradle_cmd="gradle"
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            gradle_cmd="./gradlew"
+          fi
+          $gradle_cmd -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon test
+
       - name: Build merged artifacts
         shell: bash
         run: |
@@ -82,15 +92,24 @@ jobs:
           fi
           $gradle_cmd -Dorg.gradle.java.home="$JAVA_HOME" --no-daemon clean deploy
 
-      - name: Prepare versioned release assets
+      - name: Prepare and verify versioned release assets
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           set -euo pipefail
           release_name="${{ steps.version.outputs.release_name }}"
+          rm -rf release-assets
           mkdir -p release-assets
           cp "dist/Neon.jar" "release-assets/Neon-${release_name}.jar"
-          cp "dist/Neon.zip" "release-assets/Neon-${release_name}.zip"
+
+          shopt -s nullglob
+          jars=(release-assets/*.jar)
+          if [ "${#jars[@]}" -ne 1 ]; then
+            echo "Expected exactly 1 jar in release-assets/, found ${#jars[@]}: ${jars[*]}" >&2
+            exit 1
+          fi
+
+          python3 -c 'import sys, zipfile; p = sys.argv[1]; req = {"classes.dex", "mod.json", "mod.hjson"}; names = set(zipfile.ZipFile(p).namelist()); missing = sorted(req - names); assert not missing, f"{p} is missing required entries: {missing}"; print(f"Verified release asset {p}: contains {sorted(req)}")' "${jars[0]}"
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
@@ -102,4 +121,3 @@ jobs:
           body_path: RELEASE_NOTES.md
           files: |
             release-assets/*.jar
-            release-assets/*.zip

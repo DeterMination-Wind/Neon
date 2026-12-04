@@ -356,7 +356,6 @@ public final class BetterRTSFormationFeature {
         registerBoxInputProcessor();
 
         InputHandler input = control == null ? null : control.input;
-        reconcileTransportedUnits(input);
         if (control == null || input == null || Core.input == null || state == null || !state.isGame()) {
             cancelFormationBox();
             return;
@@ -366,6 +365,8 @@ public final class BetterRTSFormationFeature {
             cancelFormationBox();
             return;
         }
+
+        reconcileTransportedUnits(input);
 
         if (Core.scene == null || Core.scene.hasField() || Core.scene.hasDialog() || Core.scene.hasKeyboard()) {
             cancelFormationBox();

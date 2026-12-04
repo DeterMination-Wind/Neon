@@ -1951,7 +1951,7 @@ public class SugarLogicDialog extends LogicDialog{
         this.editorMode = mode;
         boolean isCode = mode == EditorMode.CODE;
         if(Vars.mobile && mobileCodeDialog != null){
-            if(canvas != null) canvas.visible = true;
+            if(canvas != null) canvas.visible = !isCode;
             if(tsTopBar != null) tsTopBar.setCodeMode(false);
             if(isCode){
                 mobileCodeDialog.attachEditor(tsCodeView);

@@ -94,17 +94,19 @@ public final class RepoResolver{
         if(modIndexLoading) return;
 
         modIndexLoading = true;
-        Http.get(PlayMirrorResolver.resolveHost(modIndexUrl))
-        .timeout(30000)
-        .header("User-Agent", "Mindustry")
-        .error(e -> finishModIndex(false))
-        .submit(res -> {
-            try{
-                parseModIndex(Jval.read(res.getResultAsString()));
-                finishModIndex(!modIndexMap.isEmpty());
-            }catch(Throwable t){
-                finishModIndex(false);
-            }
+        PlayMirrorResolver.resolveHostAsync(modIndexUrl, resolvedUrl -> {
+            Http.get(resolvedUrl)
+            .timeout(30000)
+            .header("User-Agent", "Mindustry")
+            .error(e -> finishModIndex(false))
+            .submit(res -> {
+                try{
+                    parseModIndex(Jval.read(res.getResultAsString()));
+                    finishModIndex(!modIndexMap.isEmpty());
+                }catch(Throwable t){
+                    finishModIndex(false);
+                }
+            });
         });
     }
 

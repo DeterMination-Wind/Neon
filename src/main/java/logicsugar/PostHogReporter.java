@@ -29,20 +29,24 @@ import java.util.UUID;
  * Anonymous end-of-session usage reporting and user feedback for LogicSugar.
  *
  * <p>The mod reports one {@code logicsugar_session_end} event after enough in-game minutes have
- * accumulated, and a {@code logicsugar_feedback} event when the player submits the feedback
- * dialog. Player UUIDs never leave the machine: {@link #hashId(String)} turns them into an
- * unsalted {@code sha256:<hex>} distinct id before any payload is built. Country is not sent by
- * the mod: PostHog derives {@code $geoip_country_name} from the request IP on ingestion.</p>
+ * accumulated (when running standalone and not opted out via {@link #settingTelemetryEnabled}),
+ * and a {@code logicsugar_feedback} event when the player submits the feedback dialog. Player
+ * UUIDs never leave the machine: {@link #hashId(String)} turns them into an unsalted
+ * {@code sha256:<hex>} distinct id before any payload is built, and plaintext player names are
+ * never collected. Country is not sent by the mod: PostHog derives {@code $geoip_country_name}
+ * from the request IP on ingestion.</p>
  *
  * <p>Nothing here touches the saved processor program: reporting is local-only bookkeeping plus
- * one HTTP POST at shutdown (session) or on demand (feedback), so it cannot change multiplayer
- * compatibility.</p>
+ * one async HTTP POST at shutdown (session) or on demand (feedback), so it cannot change
+ * multiplayer compatibility or block the main thread.</p>
  */
 public final class PostHogReporter{
     static final String eventSessionEnd = "logicsugar_session_end";
     static final String eventFeedback = "logicsugar_feedback";
     /** Sessions shorter than this roll into the next launch instead of uploading noise. */
     static final int minFlushMinutes = 2;
+    /** Opt-out toggle for anonymous session telemetry (default: true). */
+    public static final String settingTelemetryEnabled = "logicsugar.telemetry.enabled";
 
     private static final String logTag = "[LogicSugar/PostHog]";
     private static final String apiKey = "phc_ry3vePCjmUFcy9oQ765tTDA2FagUXVrMcw3DWPsVCkn9";
@@ -67,35 +71,52 @@ public final class PostHogReporter{
         instance.onClientLoad();
     }
 
+    /** Whether anonymous session telemetry is enabled (true by default). */
+    public static boolean isTelemetryEnabled(){
+        return Core.settings == null || Core.settings.getBool(settingTelemetryEnabled, true);
+    }
+
     private void onClientLoad(){
         if(installed || Vars.headless) return;
         installed = true;
 
+        Core.settings.defaults(settingTelemetryEnabled, true);
         Core.settings.defaults(keyPendingMinutes, 0);
         Core.settings.defaults(keyStablePlayerId, "");
+        cachedPlayerId = resolvePlayerId();
+
+        // When bundled inside Neon, the host handles session telemetry; keep only active feedback.
+        if(LogicSugarMod.bekBundled){
+            Log.info(logTag + " bundled mode detected; skipping standalone session telemetry.");
+            return;
+        }
+
         Log.info(logTag + " initialized. thresholdMinutes=" + minFlushMinutes
-            + ", pendingMinutes=" + Math.max(0, Core.settings.getInt(keyPendingMinutes, 0)));
+            + ", pendingMinutes=" + Math.max(0, Core.settings.getInt(keyPendingMinutes, 0))
+            + ", enabled=" + isTelemetryEnabled());
 
         Events.run(EventType.Trigger.update, this::onUpdate);
         Events.on(EventType.DisposeEvent.class, e -> flush("dispose-event"));
         installShutdownHook();
 
-        cachedPlayerId = resolvePlayerId();
         Log.info(logTag + " player id ready. source=" + cachedPlayerId.source);
     }
 
     private void onUpdate(){
-        if(flushed) return;
+        if(flushed || LogicSugarMod.bekBundled || !isTelemetryEnabled()) return;
         if(Vars.state != null && Vars.state.isGame()){
-            // Time.delta is already measured in seconds. Do not divide by 60 twice: the field is
-            // seconds, and sessionMinutes() performs the only conversion.
-            inGameSeconds += Time.delta;
+            // Arc's Time.delta is measured in 60Hz ticks (1.0 per 1/60s frame), so divide by 60 to accumulate seconds.
+            inGameSeconds += Time.delta / 60.0;
         }
     }
 
     private synchronized void flush(String source){
-        if(flushed || Vars.headless) return;
+        if(flushed || Vars.headless || LogicSugarMod.bekBundled) return;
         flushed = true;
+        if(!isTelemetryEnabled()){
+            Log.info(logTag + " skip upload: telemetry disabled via " + settingTelemetryEnabled);
+            return;
+        }
 
         int sessionMinutes = sessionMinutes(inGameSeconds);
         int pendingMinutes = Math.max(0, Core.settings.getInt(keyPendingMinutes, 0));
@@ -112,18 +133,27 @@ public final class PostHogReporter{
 
         PlayerId id = cachedPlayerId == null ? resolvePlayerId() : cachedPlayerId;
         ModMeta meta = resolveModMeta();
-        String payload = sessionPayload(id.value, playerName(), gameVersion(), meta.version,
+        final String payload = sessionPayload(id.value, gameVersion(), meta.version,
             nextPending, utcTimestamp(), LogicSugarMod.bekBundled, localeName(), platformName());
         Log.info(logTag + " send prepared. distinct_id=" + id.value + ", source=" + id.source
             + ", game_version=" + gameVersion() + ", mod_version=" + meta.version
             + ", usage_minutes=" + nextPending + ", bundled=" + LogicSugarMod.bekBundled);
 
-        if(send(payload)){
-            persistPendingMinutes(0);
-            Log.info(logTag + " upload success. pending reset to 0.");
-        }else{
-            Log.warn(logTag + " upload failed. keep pendingMinutes=" + nextPending + " for next run.");
-        }
+        // Non-blocking daemon thread so exit/DisposeEvent never stalls the main render thread.
+        Thread thread = new Thread(() -> {
+            try{
+                if(send(payload)){
+                    persistPendingMinutes(0);
+                    Log.info(logTag + " upload success. pending reset to 0.");
+                }else{
+                    Log.warn(logTag + " upload failed. keep pendingMinutes=" + nextPending + " for next run.");
+                }
+            }catch(Throwable t){
+                Log.warn(logTag + " async flush exception: " + t);
+            }
+        }, "logicsugar-posthog-flush");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     /**
@@ -141,7 +171,7 @@ public final class PostHogReporter{
         // Read every game-side value on the caller (UI/app) thread; the worker only does HTTP.
         PlayerId id = instance.cachedPlayerId == null ? instance.resolvePlayerId() : instance.cachedPlayerId;
         ModMeta meta = resolveModMeta();
-        String payload = feedbackPayload(id.value, playerName(), gameVersion(), meta.version,
+        String payload = feedbackPayload(id.value, gameVersion(), meta.version,
             text, utcTimestamp(), LogicSugarMod.bekBundled, localeName(), platformName());
         Log.info(logTag + " feedback prepared. length=" + text.length() + ", distinct_id=" + id.value);
 
@@ -158,7 +188,7 @@ public final class PostHogReporter{
         thread.start();
     }
 
-    static String sessionPayload(String distinctId, String playerName, String gameVersion, String modVersion,
+    static String sessionPayload(String distinctId, String gameVersion, String modVersion,
                                  int usageMinutes, String timestamp, boolean bundled, String locale, String platform){
         return "{"
             + "\"api_key\":\"" + escapeJson(apiKey) + "\","
@@ -167,7 +197,6 @@ public final class PostHogReporter{
             + "\"timestamp\":\"" + escapeJson(timestamp) + "\","
             + "\"properties\":{"
             + "\"player_id\":\"" + escapeJson(distinctId) + "\","
-            + "\"player_name\":\"" + escapeJson(playerName) + "\","
             + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
             + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
             + "\"usage_minutes\":" + Math.max(0, usageMinutes) + ","
@@ -177,7 +206,7 @@ public final class PostHogReporter{
             + "}}";
     }
 
-    static String feedbackPayload(String distinctId, String playerName, String gameVersion, String modVersion,
+    static String feedbackPayload(String distinctId, String gameVersion, String modVersion,
                                    String message, String timestamp, boolean bundled, String locale, String platform){
         return "{"
             + "\"api_key\":\"" + escapeJson(apiKey) + "\","
@@ -187,7 +216,6 @@ public final class PostHogReporter{
             + "\"properties\":{"
             + "\"message\":\"" + escapeJson(message) + "\","
             + "\"player_id\":\"" + escapeJson(distinctId) + "\","
-            + "\"player_name\":\"" + escapeJson(playerName) + "\","
             + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
             + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
             + "\"bundled\":" + bundled + ","
@@ -320,11 +348,6 @@ public final class PostHogReporter{
             }
         }
         return new ModMeta(modVersion);
-    }
-
-    private static String playerName(){
-        if(Vars.player == null || Vars.player.name == null) return "";
-        return normalize(Vars.player.name, "");
     }
 
     private static String gameVersion(){

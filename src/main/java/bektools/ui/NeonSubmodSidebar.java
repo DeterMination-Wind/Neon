@@ -48,6 +48,7 @@ public class NeonSubmodSidebar extends Table{
     private final NeonSettingsContext context;
     private final Cons<NeonSettingsModule> onSelect;
     private final Cons<String> onSearchChanged;
+    private Runnable onFilterChanged;
 
     private final Table filterBar;
     private final Table listTable;
@@ -157,6 +158,10 @@ public class NeonSubmodSidebar extends Table{
         rebuildList();
     }
 
+    public void setOnFilterChanged(Runnable onFilterChanged){
+        this.onFilterChanged = onFilterChanged;
+    }
+
     void setSelectedModuleIdSilent(String moduleId){
         this.selectedModuleId = moduleId;
     }
@@ -231,6 +236,9 @@ public class NeonSubmodSidebar extends Table{
                 filterMode = mode;
                 rebuildFilterBar();
                 rebuildList();
+                if(onFilterChanged != null){
+                    onFilterChanged.run();
+                }
             });
             filterBar.add(chip).growX().minWidth(0f).height(28f).padRight(4f);
         }

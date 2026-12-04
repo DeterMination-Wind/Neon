@@ -36,9 +36,12 @@ final class ProcessorVisualController {
     private static final ObjectSet<EffectStatec> trackedEffects = new ObjectSet<>();
     private static final ObjectMap<ObjectiveMarker, MarkerVisibility> suppressedMarkers = new ObjectMap<>();
 
+    private static final int wrapScanIntervalFrames = 20;
+
     private static boolean initialized;
     private static boolean effectsVisible = true;
     private static boolean markersVisible = true;
+    private static int wrapScanTimer;
     private static int executorPruneTimer;
 
     private ProcessorVisualController() {
@@ -57,15 +60,22 @@ final class ProcessorVisualController {
         Events.run(EventType.Trigger.postDraw, ProcessorVisualController::endMarkerSuppression);
         Events.run(EventType.Trigger.uiDrawBegin, ProcessorVisualController::beginMarkerSuppression);
         Events.run(EventType.Trigger.uiDrawEnd, ProcessorVisualController::endMarkerSuppression);
-        Events.on(EventType.WorldLoadEvent.class, event -> clearWorldState());
+        Events.on(EventType.WorldLoadEvent.class, event -> {
+            clearWorldState();
+            if (state != null && state.isGame()) {
+                wrapWorldProcessorEffects();
+            }
+        });
     }
 
     private static void update() {
         purgeFinishedEffects();
 
+        boolean forceWrapScan = false;
         if (canHandleHotkeys()) {
             if (Core.input.keyTap(toggleProcessorEffects)) {
                 effectsVisible = !effectsVisible;
+                forceWrapScan = true;
                 if (!effectsVisible) removeTrackedEffects();
                 showStateToast("hidewhatprocessorsshow.effects", effectsVisible);
             }
@@ -81,7 +91,13 @@ final class ProcessorVisualController {
             return;
         }
 
-        wrapWorldProcessorEffects();
+        // Throttle full build scan to every 20 frames (~3Hz), while always scanning immediately
+        // on F9 or WorldLoadEvent. Wrapping must still run when effectsVisible == true so that
+        // active effects are tracked and can be cleared when F9 is pressed.
+        if (forceWrapScan || ++wrapScanTimer >= wrapScanIntervalFrames) {
+            wrapScanTimer = 0;
+            wrapWorldProcessorEffects();
+        }
     }
 
     private static boolean canHandleHotkeys() {
@@ -179,6 +195,7 @@ final class ProcessorVisualController {
     private static void clearProcessorReferences() {
         wrappedExecutors.clear();
         activeExecutors.clear();
+        wrapScanTimer = 0;
         executorPruneTimer = 0;
     }
 

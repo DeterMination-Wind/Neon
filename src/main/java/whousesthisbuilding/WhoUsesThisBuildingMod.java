@@ -54,14 +54,15 @@ public class WhoUsesThisBuildingMod extends Mod{
     private static final String keyEnabled = "wutb-enabled";
     private static final String keyHotkey = "wutb-hotkey";
     private static final String keyFontScale = "wutb-font-scale";
-    private static final String defaultHotkey = "altleft";
+    private static final String defaultHotkey = "u";
     private static final long rescanIntervalMs = 180L;
 
     private final ObjectMap<Integer, LogicReferenceAnalyzer.ProcessorAnalysis> analysisCache = new ObjectMap<>();
     private final Seq<ProcessorMatch> matches = new Seq<>();
 
     private boolean enabled = true;
-    private KeyCode hotkey = KeyCode.altLeft;
+    private KeyCode hotkey = KeyCode.u;
+    private String lastHotkeyRaw = null;
     private Building currentTarget;
     private boolean overlayActive;
     private long lastScanAt;
@@ -112,8 +113,13 @@ public class WhoUsesThisBuildingMod extends Mod{
 
 
     private void updateOverlayState(){
-        refreshSettings();
+        enabled = Core.settings.getBool(keyEnabled, true);
         if(!enabled || !isInputAllowed()){
+            clearOverlay();
+            return;
+        }
+        refreshSettings();
+        if(!enabled){
             clearOverlay();
             return;
         }
@@ -333,10 +339,14 @@ public class WhoUsesThisBuildingMod extends Mod{
 
     private void refreshSettings(){
         enabled = Core.settings.getBool(keyEnabled, true);
-        hotkey = parseKeyCode(Core.settings.getString(keyHotkey, defaultHotkey));
+        String rawKey = Core.settings.getString(keyHotkey, defaultHotkey);
+        if(lastHotkeyRaw == null || !lastHotkeyRaw.equals(rawKey)){
+            lastHotkeyRaw = rawKey;
+            hotkey = parseKeyCode(rawKey);
+        }
         fontScale = Math.max(0.5f, Core.settings.getInt(keyFontScale, 100) / 100f);
         if(!isCaptureKeyCandidate(hotkey)){
-            hotkey = KeyCode.altLeft;
+            hotkey = KeyCode.u;
         }
     }
 

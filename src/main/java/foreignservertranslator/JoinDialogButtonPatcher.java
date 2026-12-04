@@ -21,6 +21,7 @@ import java.lang.reflect.Modifier;
 import java.util.IdentityHashMap;
 
 final class JoinDialogButtonPatcher{
+    private static final String toggleButtonName = "fst-foreign-toggle";
     private static final ObjectSet<Table> patchedHeaders = new ObjectSet<>();
     private static final ObjectSet<Button> patchedCards = new ObjectSet<>();
     private static Field remoteField;
@@ -62,7 +63,10 @@ final class JoinDialogButtonPatcher{
 
     @SuppressWarnings("unchecked")
     private static void patchVisibleDialog(){
-        if(Vars.ui == null || Vars.ui.join == null || !Vars.ui.join.isShown()) return;
+        if(Vars.ui == null || Vars.ui.join == null || !Vars.ui.join.isShown()){
+            clearPatched();
+            return;
+        }
 
         try{
             if(remoteField != null && serversField != null){
@@ -80,6 +84,11 @@ final class JoinDialogButtonPatcher{
         }catch(Throwable error){
             logError("ForeignServerTranslator failed to patch discovered server cards.", error);
         }
+    }
+
+    private static void clearPatched(){
+        if(!patchedHeaders.isEmpty()) patchedHeaders.clear();
+        if(!patchedCards.isEmpty()) patchedCards.clear();
     }
 
     private static void patchSavedServers(Table remote, Seq<JoinDialog.Server> servers){
@@ -106,6 +115,7 @@ final class JoinDialogButtonPatcher{
         if(element instanceof Button){
             Button card = (Button)element;
             if(hasServerHeader(card)){
+                if(patchedCards.contains(card)) return;
                 Host host = findHost(card);
                 if(host != null){
                     patchCard(card, TranslatorFeature.serverKey(host.address, host.port));
@@ -190,9 +200,11 @@ final class JoinDialogButtonPatcher{
         Table header = (Table)card.getChildren().first();
         if(patchedHeaders.contains(header)) return;
         patchedHeaders.add(header);
+        if(header.find(toggleButtonName) != null) return;
 
         ImageButton toggle = header.button(Icon.eyeOffSmall, Styles.emptyi, () -> TranslatorFeature.toggleForeign(key))
             .margin(3f).pad(2f).padTop(6f).top().right().tooltip("@fst.server.foreign").get();
+        toggle.name = toggleButtonName;
         toggle.update(() -> toggle.getStyle().imageUp = TranslatorFeature.isForeign(key) ? Icon.eyeSmall : Icon.eyeOffSmall);
     }
 }

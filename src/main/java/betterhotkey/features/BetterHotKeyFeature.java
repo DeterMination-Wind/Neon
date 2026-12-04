@@ -24,6 +24,7 @@ import arc.struct.Seq;
 import arc.util.Strings;
 import arc.util.Align;
 import arc.util.Time;
+import mindustry.Vars;
 import mindustry.game.EventType;
 import mindustry.content.Blocks;
 import mindustry.gen.Icon;
@@ -268,10 +269,21 @@ public class BetterHotKeyFeature {
             @Override
             public void add(SettingsMenuDialog.SettingsTable t) {
                 TextButton b = t.button(title, () -> {
-                    groups.clear();
-                    groups.add(defaultGroup());
-                    saveGroups();
-                    compiledDirty = true;
+                    Runnable doReset = () -> {
+                        groups.clear();
+                        groups.add(defaultGroup());
+                        saveGroups();
+                        compiledDirty = true;
+                    };
+                    if (Vars.ui != null) {
+                        Vars.ui.showConfirm(
+                            Core.bundle.get("bhk.reset.confirm.title", title),
+                            Core.bundle.get("bhk.reset.confirm.message"),
+                            doReset
+                        );
+                    } else {
+                        doReset.run();
+                    }
                 }).growX().margin(14f).pad(6f).center().get();
                 b.getLabel().setAlignment(Align.center);
                 b.getLabelCell().growX().align(Align.center);
@@ -1620,10 +1632,17 @@ public class BetterHotKeyFeature {
         return "[" + catDigit + "," + digitForIndex(tensIndex) + "," + digitForIndex(onesIndex) + "]";
     }
 
+    private static float responsiveDialogWidth() {
+        float sceneWidth = Core.scene == null ? 640f : Core.scene.getWidth();
+        if (sceneWidth <= 0f) return 640f;
+        return Math.min(sceneWidth * 0.92f, 640f);
+    }
+
     private static void showDisplayConfigDialog() {
         BaseDialog dialog = new BaseDialog(Core.bundle.get("bhk.display.title"));
         dialog.addCloseButton();
-        dialog.cont.defaults().growX().pad(6f);
+        float dialogW = responsiveDialogWidth();
+        dialog.cont.defaults().width(dialogW).pad(6f);
 
         TextField[] columnsField = new TextField[1];
         TextField[] colorField = new TextField[1];
@@ -1778,6 +1797,7 @@ public class BetterHotKeyFeature {
             }
         };
 
+        float dialogW = responsiveDialogWidth();
         dialog.cont.table(top -> {
             top.left().defaults().pad(4f);
             top.add(Core.bundle.get("bhk.ignore.addbyname")).padRight(6f);
@@ -1814,11 +1834,11 @@ public class BetterHotKeyFeature {
                 nameField.setText("");
                 rebuild[0].run();
             }).size(42f);
-        }).growX().row();
+        }).width(dialogW).row();
 
-        dialog.cont.pane(Styles.noBarPane, list).grow().with(p -> p.setForceScroll(true, true)).row();
+        dialog.cont.pane(Styles.noBarPane, list).width(dialogW).growY().with(p -> p.setForceScroll(true, true)).row();
 
-        dialog.buttons.defaults().size(220f, 54f).pad(6f);
+        dialog.buttons.defaults().size(Math.min(220f, Math.max(120f, dialogW / 3f - 12f)), 54f).pad(6f);
         dialog.buttons.button(Core.bundle.get("bhk.ignore.pick"), Icon.add, () -> {
             showSkipTerrainIgnorePickDialog(block -> {
                 addSkipTerrainIgnore(block);
@@ -1880,6 +1900,7 @@ public class BetterHotKeyFeature {
             }
         };
 
+        float dialogW = responsiveDialogWidth();
         dialog.cont.table(top -> {
             top.left();
             top.add(Core.bundle.get("bhk.search")).padRight(6f);
@@ -1904,9 +1925,9 @@ public class BetterHotKeyFeature {
                 }
                 rebuild.run();
             });
-        }).growX().row();
+        }).width(dialogW).row();
 
-        dialog.cont.pane(Styles.noBarPane, list).grow().with(p -> p.setForceScroll(true, true)).row();
+        dialog.cont.pane(Styles.noBarPane, list).width(dialogW).growY().with(p -> p.setForceScroll(true, true)).row();
 
         rebuild.run();
         dialog.show();
@@ -1985,13 +2006,15 @@ public class BetterHotKeyFeature {
 
         rebuild[0].run();
 
-        dialog.cont.pane(Styles.noBarPane, list).grow().with(p -> p.setForceScroll(true, true));
+        float dialogW = responsiveDialogWidth();
+        dialog.cont.pane(Styles.noBarPane, list).width(dialogW).growY().with(p -> p.setForceScroll(true, true));
         dialog.show();
     }
 
     private static void showGroupDialog(GroupConfig group, Runnable onBackRefresh) {
         BaseDialog dialog = new BaseDialog(Core.bundle.get("bhk.group.title"));
         dialog.addCloseButton();
+        float dialogW = responsiveDialogWidth();
 
         dialog.cont.table(top -> {
             top.left();
@@ -2003,7 +2026,7 @@ public class BetterHotKeyFeature {
                 onBackRefresh.run();
             }).growX().get();
             nameField.setMessageText(Core.bundle.get("bhk.group.hint"));
-        }).growX().row();
+        }).width(dialogW).row();
 
         Table bindingsTable = new Table();
         Runnable[] rebuildBindings = new Runnable[1];
@@ -2015,17 +2038,24 @@ public class BetterHotKeyFeature {
             for (BindingConfig binding : group.bindings) {
                 bindingsTable.table(Styles.grayPanel, row -> {
                     row.left().defaults().pad(4f);
+                    boolean narrow = dialogW < 600f;
+                    float keyBtnW = narrow ? Math.max(64f, (dialogW - 140f) / 3f) : 100f;
 
-                    row.button(bindingDisplay(binding), Icon.edit, Styles.flatBordert, () -> {
+                    Cell<TextButton> blockCell = row.button(bindingDisplay(binding), Icon.edit, Styles.flatBordert, () -> {
                         showBlockSelectDialog(binding, rebuildBindings[0]);
-                    }).left().width(190f).height(52f);
+                    }).left().height(52f);
+                    if (narrow) {
+                        blockCell.growX().minWidth(0f).row();
+                    } else {
+                        blockCell.width(190f);
+                    }
 
                     Table keyTable = new Table();
                     keyTable.defaults().height(44f);
 
                     TextButton firstBtn = keyTable.button("[accent]" + displayKeyName(binding.firstKey), Styles.defaultt, () -> {
                         captureKey(binding, 0, rebuildBindings[0]);
-                    }).width(100f).get();
+                    }).width(keyBtnW).get();
                     firstBtn.getLabel().setWrap(false);
                     firstBtn.getLabel().setAlignment(Align.center);
                     firstBtn.getLabelCell().growX().align(Align.center);
@@ -2034,7 +2064,7 @@ public class BetterHotKeyFeature {
                     
                     TextButton secondBtn = keyTable.button("[accent]" + displayKeyName(binding.secondKey), Styles.defaultt, () -> {
                         captureKey(binding, 1, rebuildBindings[0]);
-                    }).width(100f).get();
+                    }).width(keyBtnW).get();
                     secondBtn.getLabel().setWrap(false);
                     secondBtn.getLabel().setAlignment(Align.center);
                     secondBtn.getLabelCell().growX().align(Align.center);
@@ -2043,7 +2073,7 @@ public class BetterHotKeyFeature {
 
                     Cell<TextButton> thirdCell = keyTable.button("[accent]" + displayKeyName(binding.thirdKey), Styles.defaultt, () -> {
                         captureKey(binding, 2, rebuildBindings[0]);
-                    }).width(100f);
+                    }).width(keyBtnW);
                     TextButton thirdBtn = thirdCell.get();
                     thirdBtn.getLabel().setWrap(false);
                     thirdBtn.getLabel().setAlignment(Align.center);
@@ -2073,9 +2103,9 @@ public class BetterHotKeyFeature {
         };
 
         dialog.cont.row();
-        dialog.cont.pane(Styles.noBarPane, bindingsTable).grow().with(p -> p.setForceScroll(true, true)).row();
+        dialog.cont.pane(Styles.noBarPane, bindingsTable).width(dialogW).growY().with(p -> p.setForceScroll(true, true)).row();
 
-        dialog.buttons.defaults().size(220f, 54f).pad(6f);
+        dialog.buttons.defaults().size(Math.min(220f, Math.max(120f, dialogW / 2f - 12f)), 54f).pad(6f);
         dialog.buttons.button(Core.bundle.get("bhk.binding.add"), Icon.add, () -> {
             BindingConfig b = new BindingConfig();
             b.blockName = "";
@@ -2097,7 +2127,8 @@ public class BetterHotKeyFeature {
     private static void captureKey(BindingConfig binding, int keyIndex, Runnable onCapture) {
         BaseDialog dialog = new BaseDialog(Core.bundle.get("bhk.key.capture"));
         dialog.setFillParent(true);
-        dialog.cont.add(Core.bundle.get("bhk.key.press")).pad(20f).center().row();
+        float dialogW = responsiveDialogWidth();
+        dialog.cont.add(Core.bundle.get("bhk.key.press")).width(dialogW).wrap().pad(20f).center().row();
         
         Table keyDisplay = new Table();
         keyDisplay.background(Styles.black6);
@@ -2141,7 +2172,7 @@ public class BetterHotKeyFeature {
     }
 
     private static boolean isCaptureKeyCandidate(KeyCode code) {
-        if (code == null || code == KeyCode.unset) return false;
+        if (code == null || code == KeyCode.unset || code == KeyCode.mouseLeft || code == KeyCode.escape) return false;
         String n = code.name();
         if (n == null) return false;
         if (n.equalsIgnoreCase("anyKey") || n.equalsIgnoreCase("anykey")) return false;
@@ -2210,6 +2241,7 @@ public class BetterHotKeyFeature {
             }
         };
 
+        float dialogW = responsiveDialogWidth();
         dialog.cont.table(top -> {
             top.left();
             top.add(Core.bundle.get("bhk.search")).padRight(6f);
@@ -2235,9 +2267,9 @@ public class BetterHotKeyFeature {
 
                 rebuild.run();
             });
-        }).growX().row();
+        }).width(dialogW).row();
 
-        dialog.cont.pane(Styles.noBarPane, list).grow().with(p -> p.setForceScroll(true, true)).row();
+        dialog.cont.pane(Styles.noBarPane, list).width(dialogW).growY().with(p -> p.setForceScroll(true, true)).row();
 
         rebuild.run();
         dialog.show();

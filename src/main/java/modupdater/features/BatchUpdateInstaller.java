@@ -12,6 +12,7 @@ import mindustry.mod.Mods;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class BatchUpdateInstaller{
 
@@ -36,6 +37,7 @@ public final class BatchUpdateInstaller{
         public int success;
         public int failed;
         public int skipped;
+        public boolean cancelled;
         public final Seq<String> failedMods = new Seq<String>();
 
         public Result(int total){
@@ -47,18 +49,33 @@ public final class BatchUpdateInstaller{
     }
 
     public static void installAll(Seq<UpdateTarget> targets, Cons2<Integer, Integer> onProgress, Cons<Result> onDone){
+        installAll(targets, new AtomicBoolean(false), onProgress, onDone);
+    }
+
+    public static void installAll(Seq<UpdateTarget> targets, AtomicBoolean cancelled, Cons2<Integer, Integer> onProgress, Cons<Result> onDone){
         Result result = new Result(targets == null ? 0 : targets.size);
         if(targets == null || targets.isEmpty()){
             onDone.get(result);
             return;
         }
+        if(isCancelled(cancelled)){
+            result.cancelled = true;
+            Core.app.post(() -> onDone.get(result));
+            return;
+        }
 
         Fi dir = Vars.tmpDirectory.child("modupdater-update");
         dir.mkdirs();
-        processNext(targets, 0, dir, result, onProgress, onDone);
+        processNext(targets, 0, dir, cancelled, result, onProgress, onDone);
     }
 
-    private static void processNext(Seq<UpdateTarget> targets, int index, Fi dir, Result result, Cons2<Integer, Integer> onProgress, Cons<Result> onDone){
+    private static void processNext(Seq<UpdateTarget> targets, int index, Fi dir, AtomicBoolean cancelled, Result result, Cons2<Integer, Integer> onProgress, Cons<Result> onDone){
+        if(isCancelled(cancelled)){
+            result.cancelled = true;
+            Core.app.post(() -> onDone.get(result));
+            return;
+        }
+
         if(index >= targets.size){
             Core.app.post(() -> onDone.get(result));
             return;
@@ -68,7 +85,7 @@ public final class BatchUpdateInstaller{
         if(t == null || t.mod == null || t.release == null || t.asset == null || t.downloadUrl.trim().isEmpty()){
             result.skipped++;
             onProgress.get(index + 1, targets.size);
-            processNext(targets, index + 1, dir, result, onProgress, onDone);
+            processNext(targets, index + 1, dir, cancelled, result, onProgress, onDone);
             return;
         }
 
@@ -79,31 +96,62 @@ public final class BatchUpdateInstaller{
         .timeout(30000)
         .header("User-Agent", "Mindustry")
         .error(e -> {
+            if(isCancelled(cancelled)){
+                result.cancelled = true;
+                Core.app.post(() -> onDone.get(result));
+                return;
+            }
             result.failed++;
             result.failedMods.add(displayName(t.mod) + " - " + e.getMessage());
             onProgress.get(index + 1, targets.size);
-            processNext(targets, index + 1, dir, result, onProgress, onDone);
+            processNext(targets, index + 1, dir, cancelled, result, onProgress, onDone);
         })
         .submit(res -> {
+            if(isCancelled(cancelled)){
+                result.cancelled = true;
+                Core.app.post(() -> onDone.get(result));
+                return;
+            }
             try{
                 int buffer = 1024 * 1024;
                 try(InputStream in = res.getResultAsStream(); OutputStream out = file.write(false, buffer)){
                     byte[] buf = new byte[buffer];
                     int r;
                     while((r = in.read(buf)) != -1){
+                        if(isCancelled(cancelled)){
+                            result.cancelled = true;
+                            break;
+                        }
                         out.write(buf, 0, r);
                     }
                 }
+                if(result.cancelled || isCancelled(cancelled)){
+                    try{ file.delete(); }catch(Throwable ignored){}
+                    result.cancelled = true;
+                    Core.app.post(() -> onDone.get(result));
+                    return;
+                }
             }catch(Throwable ioErr){
                 try{ file.delete(); }catch(Throwable ignored){}
+                if(isCancelled(cancelled)){
+                    result.cancelled = true;
+                    Core.app.post(() -> onDone.get(result));
+                    return;
+                }
                 result.failed++;
                 result.failedMods.add(displayName(t.mod) + " - " + ioErr.getMessage());
                 onProgress.get(index + 1, targets.size);
-                processNext(targets, index + 1, dir, result, onProgress, onDone);
+                processNext(targets, index + 1, dir, cancelled, result, onProgress, onDone);
                 return;
             }
 
             Core.app.post(() -> {
+                if(isCancelled(cancelled)){
+                    try{ file.delete(); }catch(Throwable ignored){}
+                    result.cancelled = true;
+                    onDone.get(result);
+                    return;
+                }
                 try{
                     Vars.mods.importMod(file);
                     Mods.LoadedMod imported = Vars.mods.getMod(t.mod.name);
@@ -117,10 +165,14 @@ public final class BatchUpdateInstaller{
                 }finally{
                     try{ file.delete(); }catch(Throwable ignored){}
                     onProgress.get(index + 1, targets.size);
-                    processNext(targets, index + 1, dir, result, onProgress, onDone);
+                    processNext(targets, index + 1, dir, cancelled, result, onProgress, onDone);
                 }
             });
         });
+    }
+
+    private static boolean isCancelled(AtomicBoolean cancelled){
+        return cancelled != null && cancelled.get();
     }
 
     private static String displayName(Mods.LoadedMod mod){

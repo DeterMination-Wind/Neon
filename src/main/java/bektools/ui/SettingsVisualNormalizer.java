@@ -28,6 +28,7 @@ import mindustry.ui.dialogs.SettingsMenuDialog;
 
 import java.lang.reflect.Field;
 import java.util.WeakHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Post-build visual and layout normalizer for sub-mod settings rendered inside {@link SubmodSettingsHostTable}.
@@ -46,7 +47,8 @@ import java.util.WeakHashMap;
  * </ul>
  */
 public final class SettingsVisualNormalizer{
-    private static final int maxReskinDepth = 8;
+    private static final int maxReskinDepth = 16;
+    private static final Pattern forbiddenColorTagPattern = Pattern.compile("\\[(?i)(sky|cyan|royal)\\]");
     private static final float cellUnset = Float.NEGATIVE_INFINITY;
 
     private static final Field cellExpandXField = resolveCellField("expandX");
@@ -170,14 +172,16 @@ public final class SettingsVisualNormalizer{
         }
 
         if(actor instanceof Stack){
-            // Sub-mod slider overlays (PGMM, StealthPath, RadialBuildMenu): stretch to full width & HUD height.
             Stack stack = (Stack)actor;
             expandFullRowWidth(cell);
-            cell.height(RbmStyle.buttonHeight());
-            if(getRawPadTop(cell) <= 0f){
-                cell.padTop(6f);
+            if(stackContainsSlider(stack)){
+                // Sub-mod slider overlays (PGMM, StealthPath, RadialBuildMenu): stretch to full width & HUD height.
+                cell.height(RbmStyle.buttonHeight());
+                if(getRawPadTop(cell) <= 0f){
+                    cell.padTop(6f);
+                }
+                normalizeSliderStack(stack, contentWidth);
             }
-            normalizeSliderStack(stack, contentWidth);
             return;
         }
 
@@ -218,6 +222,7 @@ public final class SettingsVisualNormalizer{
 
         if(actor instanceof Label){
             Label label = (Label)actor;
+            sanitizeLabelColorTags(label);
             label.setWrap(true);
             CharSequence txt = label.getText();
             boolean hasMarkup = txt != null && txt.length() > 0 && txt.charAt(0) == '[';
@@ -278,7 +283,19 @@ public final class SettingsVisualNormalizer{
             .padRight(0f);
     }
 
+    private static boolean stackContainsSlider(Stack stack){
+        if(stack == null) return false;
+        SnapshotSeq<Element> children = stack.getChildren();
+        for(int i = 0; i < children.size; i++){
+            if(children.get(i) instanceof Slider){
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static void normalizeSliderStack(Stack stack, float contentWidth){
+        if(!stackContainsSlider(stack)) return;
         SnapshotSeq<Element> children = stack.getChildren();
         for(int i = 0; i < children.size; i++){
             Element child = children.get(i);
@@ -296,6 +313,7 @@ public final class SettingsVisualNormalizer{
                         ((Image)oa).setColor(VscodeSettingsStyle.accentColor());
                     }else if(oa instanceof Label){
                         Label lbl = (Label)oa;
+                        sanitizeLabelColorTags(lbl);
                         boolean isTrailingValue = (c == oCells.size - 1 && oCells.size >= 2);
                         if(isTrailingValue){
                             lbl.setColor(VscodeSettingsStyle.accentColor());
@@ -469,6 +487,7 @@ public final class SettingsVisualNormalizer{
             if(check.getStyle() != VscodeSettingsStyle.hudCardCheckBoxStyle()){
                 check.setStyle(VscodeSettingsStyle.flatCheckBoxStyle());
             }
+            sanitizeLabelColorTags(check.getLabel());
             return;
         }
 
@@ -501,8 +520,11 @@ public final class SettingsVisualNormalizer{
                 boolean toggleLike = isToggleButtonStyle(cur);
                 btn.setStyle(toggleLike ? VscodeSettingsStyle.flatToggleButtonStyle() : VscodeSettingsStyle.flatButtonStyle());
             }
-            if(btn.getLabel() != null && VscodeSettingsStyle.isBlueHue(btn.getLabel().color)){
-                btn.getLabel().setColor(VscodeSettingsStyle.primaryTextColor());
+            if(btn.getLabel() != null){
+                sanitizeLabelColorTags(btn.getLabel());
+                if(VscodeSettingsStyle.isBlueHue(btn.getLabel().color)){
+                    btn.getLabel().setColor(VscodeSettingsStyle.primaryTextColor());
+                }
             }
             return;
         }
@@ -519,6 +541,7 @@ public final class SettingsVisualNormalizer{
 
         if(actor instanceof Label){
             Label label = (Label)actor;
+            sanitizeLabelColorTags(label);
             if(isAccentColor(label.color) || VscodeSettingsStyle.isBlueHue(label.color)){
                 label.setColor(VscodeSettingsStyle.accentColor());
             }
@@ -526,8 +549,11 @@ public final class SettingsVisualNormalizer{
         }
 
         if(actor instanceof Stack){
-            normalizeSliderStack((Stack)actor, contentWidth);
-            reskinGroupChildren((Stack)actor, contentWidth, depth + 1);
+            Stack stack = (Stack)actor;
+            if(stackContainsSlider(stack)){
+                normalizeSliderStack(stack, contentWidth);
+            }
+            reskinGroupChildren(stack, contentWidth, depth + 1);
             return;
         }
 
@@ -535,7 +561,22 @@ public final class SettingsVisualNormalizer{
             if(actor instanceof Button){
                 // Plain Button instances (e.g. LogicSugarSettings cycle buttons with Styles.logict)
                 Button rawBtn = (Button)actor;
-                rawBtn.setStyle(VscodeSettingsStyle.toolbarTileStyle(false));
+                Button.ButtonStyle oldStyle = rawBtn.getStyle();
+                boolean hasCheckedState = oldStyle != null
+                    && oldStyle.checked != null
+                    && oldStyle.checked != oldStyle.up;
+                if(hasCheckedState){
+                    Button.ButtonStyle toggleStyle = new Button.ButtonStyle(VscodeSettingsStyle.toolbarTileStyle(false));
+                    Button.ButtonStyle activeStyle = VscodeSettingsStyle.toolbarTileStyle(true);
+                    toggleStyle.checked = activeStyle.checked;
+                    toggleStyle.checkedOver = activeStyle.over;
+                    if(oldStyle.disabled != null){
+                        toggleStyle.disabled = oldStyle.disabled;
+                    }
+                    rawBtn.setStyle(toggleStyle);
+                }else{
+                    rawBtn.setStyle(VscodeSettingsStyle.toolbarTileStyle(false));
+                }
                 if(rawBtn.getMarginLeft() < Scl.scl(8f)){
                     rawBtn.margin(6f, 12f, 6f, 12f);
                 }
@@ -639,6 +680,18 @@ public final class SettingsVisualNormalizer{
 
     private static boolean isCardBackground(Drawable bg){
         return bg == VscodeSettingsStyle.hudCardBackground() || bg == VscodeSettingsStyle.cardBackground();
+    }
+
+    private static void sanitizeLabelColorTags(Label label){
+        if(label == null) return;
+        CharSequence raw = label.getText();
+        if(raw == null || raw.length() == 0) return;
+        String text = raw.toString();
+        if(text.indexOf('[') < 0) return;
+        String cleaned = forbiddenColorTagPattern.matcher(text).replaceAll("[#f6d495]");
+        if(!cleaned.equals(text)){
+            label.setText(cleaned);
+        }
     }
 
     private static boolean isAccentColor(Color color){

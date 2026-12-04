@@ -80,7 +80,8 @@ public class CustomMarkerFeature {
     private static final Color panelBackgroundColor = Color.valueOf("141414");
 
     private static final String[] defaultFirst = {"Mark", "Gather", "Attack", "Defend", "What"};
-    private static final String[] defaultSecond = {"标记", "集合", "攻击", "防御", "问号"};
+    private static final String[] defaultSecondEn = {"Mark", "Gather", "Attack", "Defend", "Question"};
+    private static final String[] defaultSecondZh = {"标记", "集合", "攻击", "防御", "问号"};
     private static final Color[] markerColors = {
         Color.valueOf("f6d495"),
         Color.valueOf("7dd9c4"),
@@ -89,7 +90,7 @@ public class CustomMarkerFeature {
         Color.valueOf("ffcc66")
     };
 
-    private static final KeyBind keyShowPanel = KeyBind.add("cm-open-panel", KeyCode.j, "custommarker");
+    private static final KeyBind keyShowPanel = KeyBind.add("cm-open-panel", KeyCode.unset, "custommarker");
     private static final KeyBind keyPickLocation = KeyBind.add("cm-pick-location", KeyCode.unset, "custommarker");
 
     private static final String[] firstParts = new String[templateCount];
@@ -177,7 +178,7 @@ public class CustomMarkerFeature {
     public static void buildSettings(SettingsMenuDialog.SettingsTable table) {
         table.pref(new RbmStyle.IconCheckSetting(keyEnabled, true, Icon.mapSmall, null));
         table.pref(new RbmStyle.ActionButtonSetting("cm-edit-templates", Icon.edit, CustomMarkerFeature::showTemplateEditor));
-        table.pref(new RbmStyle.ActionButtonSetting("cm-reset-templates", Icon.refreshSmall, CustomMarkerFeature::resetTemplatesToDefaults));
+        table.pref(new RbmStyle.ActionButtonSetting("cm-reset-templates", Icon.refreshSmall, CustomMarkerFeature::confirmResetTemplatesToDefaults));
 
         reloadRuntimeSettings();
         reloadTemplatesFromSettings();
@@ -214,10 +215,10 @@ public class CustomMarkerFeature {
 
         if (Core.scene != null && (Core.scene.hasField() || Core.scene.hasDialog())) return;
 
-        if (Core.input.keyTap(keyShowPanel)) {
+        if (keyShowPanel.value.key != KeyCode.unset && Core.input.keyTap(keyShowPanel)) {
             showPanelAtMouse();
         }
-        if (Core.input.keyTap(keyPickLocation)) {
+        if (keyPickLocation.value.key != KeyCode.unset && Core.input.keyTap(keyPickLocation)) {
             toggleMarkHitterUI();
         }
         }
@@ -450,6 +451,19 @@ public class CustomMarkerFeature {
         }
     }
 
+    private static void confirmClearChatMarks() {
+        if (chatMarks.isEmpty()) return;
+        if (ui == null) {
+            clearChatMarks();
+            return;
+        }
+        ui.showConfirm(
+            "@confirm",
+            Core.bundle.get("cm.chatmarks.clear.confirm", "Clear all captured chat coordinate markers?"),
+            CustomMarkerFeature::clearChatMarks
+        );
+    }
+
     private static void clearChatMarks() {
         chatMarks.clear();
         chatMarksDirty = true;
@@ -603,9 +617,23 @@ public class CustomMarkerFeature {
         Core.app.post(() -> Core.app.post(CustomMarkerFeature::clearSceneUiFocus));
     }
 
+    private static boolean isChineseLocale() {
+        Locale locale = Core.bundle == null ? null : Core.bundle.getLocale();
+        return locale != null && "zh".equalsIgnoreCase(locale.getLanguage());
+    }
+
+    private static String defaultFirstPart(int index) {
+        return defaultFirst[Mathf.clamp(index, 0, defaultFirst.length - 1)];
+    }
+
+    private static String defaultSecondPart(int index) {
+        int i = Mathf.clamp(index, 0, defaultSecondEn.length - 1);
+        return isChineseLocale() ? defaultSecondZh[i] : defaultSecondEn[i];
+    }
+
     private static String formatMarkerMessage(int index, int x, int y) {
-        String first = sanitizeToken(firstParts[index], defaultFirst[index]);
-        String second = sanitizeToken(secondParts[index], defaultSecond[index]);
+        String first = sanitizeToken(firstParts[index], defaultFirstPart(index));
+        String second = sanitizeToken(secondParts[index], defaultSecondPart(index));
         return "<" + first + "><" + second + ">(" + x + "," + y + ")";
     }
 
@@ -613,6 +641,22 @@ public class CustomMarkerFeature {
         if (Core.settings.getBool(keyTemplateInit, false) && Core.settings.has(keyTemplates)) return;
         saveTemplateEntries(defaultTemplateEntries());
         Core.settings.put(keyTemplateInit, true);
+    }
+
+    private static void confirmResetTemplatesToDefaults() {
+        confirmResetTemplates(CustomMarkerFeature::resetTemplatesToDefaults);
+    }
+
+    private static void confirmResetTemplates(Runnable onConfirm) {
+        if (ui == null) {
+            onConfirm.run();
+            return;
+        }
+        ui.showConfirm(
+            "@confirm",
+            Core.bundle.get("cm.templates.reset.confirm", "Reset all custom marker templates to defaults?"),
+            onConfirm
+        );
     }
 
     private static void resetTemplatesToDefaults() {
@@ -626,7 +670,7 @@ public class CustomMarkerFeature {
     private static Seq<String> defaultTemplateEntries() {
         Seq<String> out = new Seq<>();
         for (int i = 0; i < templateCount; i++) {
-            out.add(encodeEntry(defaultFirst[i], defaultSecond[i]));
+            out.add(encodeEntry(defaultFirstPart(i), defaultSecondPart(i)));
         }
         return out;
     }
@@ -637,16 +681,16 @@ public class CustomMarkerFeature {
 
         for (int i = 0; i < templateCount; i++) {
             String[] pair = decodeEntry(entries.get(i));
-            firstParts[i] = sanitizeToken(pair[0], defaultFirst[i]);
-            secondParts[i] = sanitizeToken(pair[1], defaultSecond[i]);
+            firstParts[i] = sanitizeToken(pair[0], defaultFirstPart(i));
+            secondParts[i] = sanitizeToken(pair[1], defaultSecondPart(i));
         }
     }
 
     private static Seq<String> normalizeTemplateEntries(Seq<String> entries) {
         Seq<String> out = new Seq<>();
         for (int i = 0; i < templateCount; i++) {
-            String first = defaultFirst[i];
-            String second = defaultSecond[i];
+            String first = defaultFirstPart(i);
+            String second = defaultSecondPart(i);
 
             if (entries != null && i < entries.size) {
                 String[] pair = decodeEntry(entries.get(i));
@@ -695,7 +739,7 @@ public class CustomMarkerFeature {
 
     private static void showTemplateEditor() {
         BaseDialog dialog = new BaseDialog(Core.bundle.get("cm.templates.title", "Custom marker templates"));
-        dialog.addCloseButton();
+        dialog.closeOnBack();
         dialog.cont.background(VscodeSettingsStyle.panelBackground());
         dialog.cont.margin(8f);
 
@@ -717,6 +761,9 @@ public class CustomMarkerFeature {
             header.add(Core.bundle.get("cm.templates.col.second", "Second content")).color(VscodeSettingsStyle.accentColor()).growX().left().pad(6f);
         }).growX().row();
 
+        float sceneW = Core.scene != null ? Core.scene.getWidth() : Core.graphics.getWidth();
+        float sceneH = Core.scene != null ? Core.scene.getHeight() : Core.graphics.getHeight();
+
         dialog.cont.pane(Styles.noBarPane, body -> {
             body.defaults().growX().pad(4f);
             for (int i = 0; i < templateCount; i++) {
@@ -734,26 +781,38 @@ public class CustomMarkerFeature {
                     secondFields[index].setMessageText(Core.bundle.get("cm.templates.second.hint", "Second content in <...>"));
                 }).growX().row();
             }
-        }).grow().maxHeight(Math.min(440f, Core.graphics.getHeight() * 0.75f)).row();
+        }).grow().maxHeight(Math.min(440f, sceneH * 0.75f)).row();
 
-        dialog.buttons.defaults().size(220f, 54f).pad(4f);
+        boolean narrow = sceneW < 560f;
+        float btnWidth = narrow
+            ? Math.min(220f, Math.max(120f, (sceneW - 48f) / 2f))
+            : Math.min(220f, Math.max(140f, (sceneW - 64f) / 3f));
+        dialog.buttons.defaults().size(btnWidth, 54f).pad(4f);
+        dialog.buttons.button("@back", Icon.left, VscodeSettingsStyle.flatButtonStyle(), dialog::hide);
         dialog.buttons.button("@cm.templates.reset", Icon.refresh, VscodeSettingsStyle.flatButtonStyle(), () -> {
-            for (int i = 0; i < templateCount; i++) {
-                firstFields[i].setText(defaultFirst[i]);
-                secondFields[i].setText(defaultSecond[i]);
-            }
+            confirmResetTemplates(() -> {
+                for (int i = 0; i < templateCount; i++) {
+                    String first = defaultFirstPart(i);
+                    String second = defaultSecondPart(i);
+                    firstFields[i].setText(first);
+                    secondFields[i].setText(second);
+                    firstEdit[i] = first;
+                    secondEdit[i] = second;
+                }
+            });
         });
+        if (narrow) dialog.buttons.row();
         dialog.buttons.button("@cm.templates.save", Icon.ok, VscodeSettingsStyle.flatButtonStyle(), () -> {
             Seq<String> out = new Seq<>();
             for (int i = 0; i < templateCount; i++) {
-                String first = sanitizeToken(firstFields[i].getText(), defaultFirst[i]);
-                String second = sanitizeToken(secondFields[i].getText(), defaultSecond[i]);
+                String first = sanitizeToken(firstFields[i].getText(), defaultFirstPart(i));
+                String second = sanitizeToken(secondFields[i].getText(), defaultSecondPart(i));
                 out.add(encodeEntry(first, second));
             }
             saveTemplateEntries(out);
             reloadTemplatesFromSettings();
             dialog.hide();
-        });
+        }).colspan(narrow ? 2 : 1);
 
         dialog.show();
     }
@@ -889,7 +948,7 @@ public class CustomMarkerFeature {
                 header.left().defaults().left();
                 header.margin(6f);
                 header.add("@cm.chatmarks.title").color(VscodeSettingsStyle.accentColor()).padRight(8f);
-                header.button(Icon.trashSmall, Styles.clearNonei, mindustry.Vars.iconMed, CustomMarkerFeature::clearChatMarks)
+                header.button(Icon.trashSmall, Styles.clearNonei, mindustry.Vars.iconMed, CustomMarkerFeature::confirmClearChatMarks)
                     .tooltip("@cm.chatmarks.clear");
             }).growX().row();
 
@@ -1057,8 +1116,8 @@ public class CustomMarkerFeature {
 
             String trimmed = message.trim();
             for (int i = 0; i < templateCount; i++) {
-                String first = sanitizeToken(firstParts[i], defaultFirst[i]);
-                String second = sanitizeToken(secondParts[i], defaultSecond[i]);
+                String first = sanitizeToken(firstParts[i], defaultFirstPart(i));
+                String second = sanitizeToken(secondParts[i], defaultSecondPart(i));
                 if (trimmed.startsWith("<" + first + "><" + second + ">")) {
                     return i;
                 }
@@ -1068,7 +1127,7 @@ public class CustomMarkerFeature {
             if (lower.contains("<gather>") || trimmed.contains("集合")) return 1;
             if (lower.contains("<attack>") || trimmed.contains("攻击")) return 2;
             if (lower.contains("<defend>") || trimmed.contains("防御")) return 3;
-            if (lower.contains("<what>") || trimmed.contains("问号")) return 4;
+            if (lower.contains("<what>") || lower.contains("<question>") || trimmed.contains("问号")) return 4;
             return 0;
         }
 

@@ -610,8 +610,10 @@ public class LogicSugarMod extends Mod{
         LogicSugarSettings.addAutoDataParallelPref(table);
         LogicSugarSettings.addTsEditorPrefs(table);
         JumpLineColor.buildSettings(table);
-        // 反馈入口放在整页最下面：两种形态都必须有，否则聚合用户看不到它。
-        table.pref(new LogicSugarSettings.FeedbackButtonSetting());
+        // Neon 宿主自带统一反馈入口；仅非 bundled 形态在底部追加独立反馈按钮。
+        if(!bekBundled){
+            table.pref(new LogicSugarSettings.FeedbackButtonSetting());
+        }
         LogicSugarSettings.reflowDescriptions(table);
     }
 }

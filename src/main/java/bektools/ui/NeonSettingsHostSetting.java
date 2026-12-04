@@ -8,6 +8,7 @@ import arc.scene.Element;
 import arc.scene.Group;
 import arc.scene.event.EventListener;
 import arc.scene.event.InputEvent;
+import arc.scene.event.InputListener;
 import arc.scene.event.Touchable;
 import arc.scene.event.VisibilityEvent;
 import arc.scene.ui.Button;
@@ -145,8 +146,11 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
         final HostAnchor anchor;
         private Cell<HostAnchor> anchorCell;
 
+        private static final int maxExitingGuardFrames = 15;
+
         private Dialog mountedDialog;
         private EventListener dialogHideListener;
+        private InputListener dialogKeyListener;
         private final Seq<SavedSiblingState> hiddenSiblings = new Seq<>();
         private boolean inlineMounted;
         private float lastInlineWidthDp = -1f;
@@ -156,6 +160,8 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
         private long lastSyncFrame = -1L;
         private boolean fullScreenDisabled;
         private boolean exiting;
+        private long exitingSinceFrame = -1L;
+        private int exitingFrames;
         private boolean disposed;
 
         OverlayController(SettingsMenuDialog.SettingsTable categoryTable, NeonSettingsWorkbench workbench){
@@ -171,9 +177,16 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
 
         void dispose(){
             disposed = true;
+            resetExitingState();
             unmountFullScreen();
             unmountInline();
             workbench.setOverlaySyncHook(null);
+        }
+
+        private void resetExitingState(){
+            exiting = false;
+            exitingSinceFrame = -1L;
+            exitingFrames = 0;
         }
 
         void sync(){
@@ -187,7 +200,7 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
 
             boolean attachedToScene = categoryTable.getScene() != null;
             if(!attachedToScene){
-                exiting = false;
+                resetExitingState();
                 if(mountedDialog != null){
                     unmountFullScreen();
                 }
@@ -198,7 +211,15 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
             }
 
             if(exiting){
-                return;
+                exitingFrames++;
+                boolean frameExpired = (frame >= 0L && exitingSinceFrame >= 0L && frame - exitingSinceFrame >= maxExitingGuardFrames)
+                    || exitingFrames >= maxExitingGuardFrames;
+                Dialog currentDialog = findAncestorDialog(categoryTable);
+                if(frameExpired || currentDialog == null || !currentDialog.isShown()){
+                    resetExitingState();
+                }else{
+                    return;
+                }
             }
 
             Dialog dialog = findAncestorDialog(categoryTable);
@@ -209,7 +230,7 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
                 && dialog.getWidth() > 0f
                 && dialog.getHeight() > 0f
                 && categoryTable.isDescendantOf(dialog)
-                && isSoleCategoryTable(dialog.cont != null && categoryTable.isDescendantOf(dialog.cont) ? dialog.cont : dialog, categoryTable);
+                && isSoleCategoryTable(dialog.cont != null && categoryTable.isDescendantOf(dialog.cont) ? dialog.cont : dialog, categoryTable, workbench);
 
             if(canFullScreen){
                 if(inlineMounted){
@@ -258,6 +279,18 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
                 return false;
             };
             dialog.addListener(dialogHideListener);
+
+            dialogKeyListener = new InputListener(){
+                @Override
+                public boolean keyDown(InputEvent event, KeyCode keycode){
+                    if(workbench.handleNarrowBackKey(keycode)){
+                        event.stop();
+                        return true;
+                    }
+                    return false;
+                }
+            };
+            dialog.addCaptureListener(dialogKeyListener);
 
             workbench.remove();
             workbench.prepareFullScreenMode();
@@ -354,8 +387,16 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
                 dialog.removeListener(dialogHideListener);
             }
             dialogHideListener = null;
+            if(dialog != null && dialogKeyListener != null){
+                dialog.removeCaptureListener(dialogKeyListener);
+            }
+            dialogKeyListener = null;
             lastFullScreenWidth = -1f;
             lastFullScreenHeight = -1f;
+
+            if(Core.scene != null){
+                if(dialog != null && dialog.isShown()) Core.scene.setKeyboardFocus(dialog); else Core.scene.setKeyboardFocus(null);
+            }
 
             workbench.setFillParent(false);
             if(workbench.parent == dialog && dialog != null){
@@ -427,12 +468,14 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
         void exitCategoryToSettingsMenu(){
             Dialog dialog = mountedDialog != null ? mountedDialog : findAncestorDialog(categoryTable);
             exiting = true;
+            exitingSinceFrame = Core.graphics != null ? Core.graphics.getFrameId() : -1L;
+            exitingFrames = 0;
 
             unmountFullScreen();
             unmountInline();
 
             if(dialog == null){
-                exiting = false;
+                resetExitingState();
                 return;
             }
 
@@ -451,7 +494,7 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
             }
 
             if(!isCategoryStillMounted(dialog) || !dialog.isShown()){
-                exiting = false;
+                resetExitingState();
             }
         }
 
@@ -472,16 +515,17 @@ public class NeonSettingsHostSetting extends SettingsMenuDialog.SettingsTable.Se
             return null;
         }
 
-        private static boolean isSoleCategoryTable(Group root, SettingsMenuDialog.SettingsTable target){
+        private static boolean isSoleCategoryTable(Group root, SettingsMenuDialog.SettingsTable target, Element ignoreSubtree){
             if(root == null) return true;
             SnapshotSeq<Element> children = root.getChildren();
             for(int i = 0; i < children.size; i++){
                 Element child = children.get(i);
-                if(child == null || child == target || !child.visible) continue;
+                if(child == null || child == target || child == ignoreSubtree || !child.visible) continue;
+                if(child instanceof SubmodSettingsHostTable) continue;
                 if(child instanceof SettingsMenuDialog.SettingsTable){
                     return false;
                 }
-                if(child instanceof Group && !isSoleCategoryTable((Group)child, target)){
+                if(child instanceof Group && !isSoleCategoryTable((Group)child, target, ignoreSubtree)){
                     return false;
                 }
             }

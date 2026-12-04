@@ -131,7 +131,10 @@ public class PatchViewerMod extends Mod{
     private CompactDiff lastBuildInfoCompact;
     private Seq<HiddenEntry> lastBuildInfoHidden;
     private Table lastBuildInfoRebuildRoot;
+    private final ObjectMap<TextureRegion, UnlockableContent> contentByRegionCache = new ObjectMap<>();
+    private boolean contentByRegionCacheBuilt;
     private boolean baselineCaptured;
+    private boolean placementReflectAttempted;
     private boolean placementReflectReady;
     private boolean mi2uAvailable;
     private boolean mi2uClassMissing;
@@ -157,10 +160,12 @@ public class PatchViewerMod extends Mod{
             Core.app.post(this::captureBaselineAtStartup);
         });
         Events.on(EventType.WorldLoadEvent.class, event -> {
+            clearContentByRegionCache();
             rebuildAfterSnapshots();
             refreshSettingsBackupStorage();
         });
         Events.on(EventType.ResetEvent.class, event -> {
+            clearContentByRegionCache();
             afterSnapshots.clear();
             diffsByContent.clear();
             compactDiffsByContent.clear();
@@ -194,32 +199,48 @@ public class PatchViewerMod extends Mod{
     private void registerKeybinds(){
         if(keybindsRegistered) return;
         keybindsRegistered = true;
-        quickViewKey = KeyBind.add("patchviewer-quick-view", KeyCode.altLeft, "patchviewer");
+        quickViewKey = KeyBind.add("patchviewer-quick-view", KeyCode.unset, "patchviewer");
     }
 
     private void installDialogHook(){
         try{
-            final ContentInfoDialog originalDialog = Vars.ui == null ? null : Vars.ui.content;
+            if(Vars.ui == null) return;
+            final ContentInfoDialog originalDialog = Vars.ui.content;
             Vars.ui.content = new ContentInfoDialog(){
                 @Override
                 public void show(UnlockableContent content){
-                    if(!isPatchViewerEnabled()){
+                    if(!isPatchViewerEnabled() || !hasPatchInfo(content)){
                         if(originalDialog != null && originalDialog != this){
-                            originalDialog.show(content);
+                            if(isShown()) hide();
+                        originalDialog.show(content);
                         }else{
-                            super.show(content);
+                            if(originalDialog != null && originalDialog.isShown()) originalDialog.hide();
+                        super.show(content);
                         }
                         return;
                     }
 
                     // Calling super keeps Vars.ui.content and the visible dialog as the same instance.
-                    super.show(content);
+                    if(originalDialog != null && originalDialog.isShown()) originalDialog.hide();
+                        super.show(content);
                     showPatched(this, content);
                 }
             };
         }catch(Throwable error){
             Log.err("[PatchViewer] Failed to hook ContentInfoDialog.", error);
         }
+    }
+
+    private boolean hasPatchInfo(UnlockableContent content){
+        if(content == null) return false;
+        if(isHiddenEntriesEnabled() && !hiddenCacheReady) refreshHiddenEntries(true);
+        ContentDiff diff = diffsByContent.get(content);
+        if(diff != null && !diff.isEmpty()) return true;
+        if(isHiddenEntriesEnabled()){
+            Seq<HiddenEntry> hidden = hiddenEntriesByContent.get(content);
+            if(hidden != null && !hidden.isEmpty()) return true;
+        }
+        return false;
     }
 
     private void setupDefaults(){
@@ -270,6 +291,10 @@ public class PatchViewerMod extends Mod{
         compactDiffsByContent.clear();
         if(!baselineCaptured) captureBaselineAtStartup();
         if(Vars.state == null) return;
+        if(isUsedPatchesEmpty()){
+            clearHiddenEntries();
+            return;
+        }
 
         Seq<UnlockableContent> all = collectAllContents();
         for(UnlockableContent content : all){
@@ -351,19 +376,23 @@ public class PatchViewerMod extends Mod{
         try{
             Object pf = Vars.ui == null || Vars.ui.hudfrag == null ? null : Vars.ui.hudfrag.blockfrag;
             if(pf != null && placementReflectReady){
-                Table topTable = (Table)fieldTopTable.get(pf);
-                Block menuHoverBlock = (Block)fieldMenuHoverBlock.get(pf);
+                Table topTable = fieldTopTable == null ? null : (Table)fieldTopTable.get(pf);
+                Block menuHoverBlock = fieldMenuHoverBlock == null ? null : (Block)fieldMenuHoverBlock.get(pf);
                 if(menuHoverBlock != null){
                     return new QuickTarget(menuHoverBlock, topTable, false);
                 }
 
-                Displayable hover = (Displayable)fieldHover.get(pf);
-                QuickTarget target = targetFromDisplayable(hover, topTable);
-                if(target != null) return target;
+                if(fieldHover != null){
+                    Displayable hover = (Displayable)fieldHover.get(pf);
+                    QuickTarget target = targetFromDisplayable(hover, topTable);
+                    if(target != null) return target;
+                }
 
-                Displayable hover2 = (Displayable)fieldHover2.get(pf);
-                target = targetFromDisplayable(hover2, topTable);
-                if(target != null) return target;
+                if(fieldHover2 != null){
+                    Displayable hover2 = (Displayable)fieldHover2.get(pf);
+                    QuickTarget target = targetFromDisplayable(hover2, topTable);
+                    if(target != null) return target;
+                }
             }
         }catch(Throwable ignored){
         }
@@ -1196,20 +1225,43 @@ public class PatchViewerMod extends Mod{
     }
 
     private void tryInitPlacementReflection(){
-        if(placementReflectReady) return;
+        if(placementReflectAttempted) return;
+        placementReflectAttempted = true;
         try{
             Class<?> cls = Class.forName("mindustry.ui.fragments.PlacementFragment");
-            fieldTopTable = cls.getDeclaredField("topTable");
-            fieldHover = cls.getDeclaredField("hover");
-            fieldHover2 = cls.getDeclaredField("hover2");
-            fieldMenuHoverBlock = cls.getDeclaredField("menuHoverBlock");
-            fieldTopTable.setAccessible(true);
-            fieldHover.setAccessible(true);
-            fieldHover2.setAccessible(true);
-            fieldMenuHoverBlock.setAccessible(true);
-            placementReflectReady = true;
+            fieldTopTable = resolveDeclaredField(cls, "topTable");
+            fieldHover = resolveDeclaredField(cls, "hover");
+            fieldHover2 = resolveDeclaredField(cls, "hover2");
+            fieldMenuHoverBlock = resolveDeclaredField(cls, "menuHoverBlock");
+            placementReflectReady = fieldTopTable != null || fieldHover != null || fieldHover2 != null || fieldMenuHoverBlock != null;
         }catch(Throwable ignored){
             placementReflectReady = false;
+        }
+    }
+
+    private static Field resolveDeclaredField(Class<?> cls, String name){
+        try{
+            Field field = cls.getDeclaredField(name);
+            field.setAccessible(true);
+            return field;
+        }catch(Throwable ignored){
+            return null;
+        }
+    }
+
+    private boolean isUsedPatchesEmpty(){
+        try{
+            if(Vars.state == null) return true;
+            Object data = Reflector.get(Vars.state, "data");
+            Object patcher = data == null ? Reflector.get(Vars.state, "patcher") : Reflector.get(data, "patcher");
+            if(patcher == null) return false;
+            Object used = Reflector.get(patcher, "usedpatches");
+            if(used instanceof Iterable){
+                return !((Iterable<?>)used).iterator().hasNext();
+            }
+            return false;
+        }catch(Throwable ignored){
+            return false;
         }
     }
 
@@ -1793,13 +1845,43 @@ public class PatchViewerMod extends Mod{
         return inset;
     }
 
+    private void clearContentByRegionCache(){
+        contentByRegionCache.clear();
+        contentByRegionCacheBuilt = false;
+    }
+
+    private void ensureContentByRegionCache(){
+        if(contentByRegionCacheBuilt) return;
+        contentByRegionCache.clear();
+        contentByRegionCacheBuilt = true;
+        if(Vars.content == null) return;
+        for(ContentType type : new ContentType[]{ContentType.item, ContentType.liquid, ContentType.block, ContentType.unit}){
+            Seq<Content> seq = Vars.content.getBy(type);
+            if(seq == null) continue;
+            for(Content raw : seq){
+                if(!(raw instanceof UnlockableContent)) continue;
+                UnlockableContent content = (UnlockableContent)raw;
+                if(content.uiIcon != null && !contentByRegionCache.containsKey(content.uiIcon)){
+                    contentByRegionCache.put(content.uiIcon, content);
+                }
+                if(content.fullIcon != null && !contentByRegionCache.containsKey(content.fullIcon)){
+                    contentByRegionCache.put(content.fullIcon, content);
+                }
+            }
+        }
+    }
+
     private UnlockableContent contentForImage(Image image){
         if(image == null || !(image.getDrawable() instanceof TextureRegionDrawable)) return null;
         TextureRegion region = ((TextureRegionDrawable)image.getDrawable()).getRegion();
         if(region == null) return null;
-        for(UnlockableContent content : iconContentTargets()){
-            if(content != null && (sameRegion(content.uiIcon, region) || sameRegion(content.fullIcon, region))){
-                return content;
+        ensureContentByRegionCache();
+        UnlockableContent cached = contentByRegionCache.get(region);
+        if(cached != null) return cached;
+        for(ObjectMap.Entry<TextureRegion, UnlockableContent> entry : contentByRegionCache){
+            if(sameRegion(entry.key, region)){
+                contentByRegionCache.put(region, entry.value);
+                return entry.value;
             }
         }
         return null;
@@ -2785,7 +2867,7 @@ public class PatchViewerMod extends Mod{
     private void showPatched(ContentInfoDialog dialog, UnlockableContent content){
         if(dialog == null || content == null) return;
 
-        if(isHiddenEntriesEnabled()) refreshHiddenEntries(true);
+        if(isHiddenEntriesEnabled() && !hiddenCacheReady) refreshHiddenEntries(true);
         ContentDiff diff = diffsByContent.get(content);
         Seq<HiddenEntry> hidden = isHiddenEntriesEnabled() ? hiddenEntriesByContent.get(content) : null;
         boolean hasDiff = diff != null && !diff.isEmpty();
@@ -3382,53 +3464,56 @@ public class PatchViewerMod extends Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            Cell<Table> cell = table.table(row -> {
-                row.left().defaults().left();
+            Cell<Table> cell = table.table(container -> {
+                container.left().defaults().left();
+                container.add(title).left().wrap().growX().padBottom(4f).row();
 
-                row.add(title).width(210f).wrap().padRight(8f);
+                container.table(controls -> {
+                    controls.left().defaults().left();
 
-                TextField field = new TextField(readColorSetting(name, defaultValue));
-                field.setMessageText(defaultValue);
-                row.add(field).minWidth(180f).growX().maxWidth(280f);
+                    TextField field = new TextField(readColorSetting(name, defaultValue));
+                    field.setMessageText(defaultValue);
+                    controls.add(field).minWidth(120f).growX().maxWidth(260f);
 
-                Image preview = new Image(Tex.whiteui);
-                preview.setColor(readColorValue(name, defaultValue));
-                row.add(preview).size(26f).padLeft(8f).padRight(8f);
+                    Image preview = new Image(Tex.whiteui);
+                    preview.setColor(readColorValue(name, defaultValue));
+                    controls.add(preview).size(26f).padLeft(8f).padRight(6f);
 
-                Label sample = new Label("");
-                sample.setColor(Color.white);
-                row.add(sample).minWidth(64f).left();
+                    Label sample = new Label("");
+                    sample.setColor(Color.white);
+                    controls.add(sample).minWidth(56f).left();
 
-                boolean[] updating = {false};
-                Runnable refresh = () -> {
-                    String normalized = normalizeColorSpec(field.getText());
-                    if(normalized != null){
-                        if(!updating[0]){
-                            Core.settings.put(name, normalized);
+                    boolean[] updating = {false};
+                    Runnable refresh = () -> {
+                        String normalized = normalizeColorSpec(field.getText());
+                        if(normalized != null){
+                            if(!updating[0]){
+                                Core.settings.put(name, normalized);
+                            }
+                            preview.setColor(parseColorSpec(normalized, readColorValue(name, defaultValue)));
+                            sample.setText(colorTag(normalized) + bundle("patchviewer.settings.preview", "Preview") + "[]");
+                        }else{
+                            preview.setColor(readColorValue(name, defaultValue));
+                            sample.setText("[lightgray]" + bundle("patchviewer.settings.invalid", "Invalid") + "[]");
                         }
-                        preview.setColor(parseColorSpec(normalized, readColorValue(name, defaultValue)));
-                        sample.setText(colorTag(normalized) + bundle("patchviewer.settings.preview", "Preview") + "[]");
-                    }else{
-                        preview.setColor(readColorValue(name, defaultValue));
-                        sample.setText("[lightgray]" + bundle("patchviewer.settings.invalid", "Invalid") + "[]");
-                    }
-                };
+                    };
 
-                field.changed(() -> {
-                    if(updating[0]) return;
-                    refresh.run();
-                });
-                updating[0] = true;
-                refresh.run();
-                updating[0] = false;
-
-                row.button(bundle("patchviewer.settings.reset", "Reset"), Styles.flatt, () -> {
-                    Core.settings.remove(name);
+                    field.changed(() -> {
+                        if(updating[0]) return;
+                        refresh.run();
+                    });
                     updating[0] = true;
-                    field.setText(readColorSetting(name, defaultValue));
                     refresh.run();
                     updating[0] = false;
-                }).height(42f).padLeft(8f);
+
+                    controls.button(bundle("patchviewer.settings.reset", "Reset"), Styles.flatt, () -> {
+                        Core.settings.remove(name);
+                        updating[0] = true;
+                        field.setText(readColorSetting(name, defaultValue));
+                        refresh.run();
+                        updating[0] = false;
+                    }).height(40f).padLeft(8f);
+                }).growX().fillX();
             }).growX().fillX();
 
             addDesc(cell.get());

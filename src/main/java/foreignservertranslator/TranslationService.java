@@ -84,7 +84,7 @@ public final class TranslationService{
                     if(detected.isEmpty()) throw new IllegalStateException("OpenAI compatible endpoint returned an empty language code.");
                     long inputTokens = usageToken(root, "prompt_tokens", estimatedInputTokens);
                     long outputTokens = usageToken(root, "completion_tokens", TokenStats.estimateTokens(detected));
-                    TokenStats.record(inputTokens, outputTokens);
+                    Core.app.post(() -> TokenStats.record(inputTokens, outputTokens));
                     deliverSuccess(success, detected);
                 }catch(Throwable error){
                     deliverFailure(failure, error);
@@ -129,7 +129,9 @@ public final class TranslationService{
                     Jval item = Jval.read(response.getResultAsString()).asArray().first();
                     String translated = item.get("translations").asArray().first().getString("text", "").trim();
                     if(translated.isEmpty()) throw new IllegalStateException("Microsoft Translator returned empty text.");
-                    TokenStats.record(TokenStats.estimateTokens(text), TokenStats.estimateTokens(translated));
+                    long inputTokens = TokenStats.estimateTokens(text);
+                    long outputTokens = TokenStats.estimateTokens(translated);
+                    Core.app.post(() -> TokenStats.record(inputTokens, outputTokens));
                     deliverSuccess(success, translated);
                 }catch(Throwable error){
                     deliverFailure(failure, error);
@@ -188,7 +190,8 @@ public final class TranslationService{
             .put("messages", messages)
             .put("temperature", 0);
 
-        Log.info("[Info] ForeignServerTranslator final OpenAI translation prompt:\n[SYSTEM]\n@\n\n[USER]\n@", instruction, request);
+        int contextCount = context == null ? 0 : context.messages.size;
+        Log.debug("ForeignServerTranslator OpenAI translation request: model=@ target=@ contextMessages=@ promptChars=@", model, targetLanguage, contextCount, instruction.length() + request.length());
         long estimatedInputTokens = TokenStats.estimateTokens(instruction.toString()) + TokenStats.estimateTokens(request.toString());
 
         Http.post(endpoint)
@@ -205,7 +208,7 @@ public final class TranslationService{
                     if(translated.isEmpty()) throw new IllegalStateException("OpenAI compatible endpoint returned empty text.");
                     long inputTokens = usageToken(root, "prompt_tokens", estimatedInputTokens);
                     long outputTokens = usageToken(root, "completion_tokens", TokenStats.estimateTokens(translated));
-                    TokenStats.record(inputTokens, outputTokens);
+                    Core.app.post(() -> TokenStats.record(inputTokens, outputTokens));
                     deliverSuccess(success, translated);
                 }catch(Throwable error){
                     deliverFailure(failure, error);

@@ -9,6 +9,8 @@ import arc.scene.ui.layout.Cell;
 import arc.scene.ui.layout.Table;
 import mindustry.ui.dialogs.SettingsMenuDialog;
 
+import java.lang.reflect.Field;
+
 /**
  * Right-pane host {@link SettingsMenuDialog.SettingsTable} for a single bundled sub-mod.
  *
@@ -107,11 +109,9 @@ public class SubmodSettingsHostTable extends SettingsMenuDialog.SettingsTable{
         if(setting == null) return;
 
         if(hoistedEnableKey != null && hoistedEnableKey.equals(setting.name)){
-            if(setting instanceof RbmStyle.IconCheckSetting){
-                Cons<Boolean> cb = ((RbmStyle.IconCheckSetting)setting).changedCallback();
-                if(cb != null){
-                    hoistedEnableCallback = cb;
-                }
+            Cons<Boolean> cb = extractCheckChangedCallback(setting);
+            if(cb != null){
+                hoistedEnableCallback = cb;
             }
             return;
         }
@@ -209,6 +209,53 @@ public class SubmodSettingsHostTable extends SettingsMenuDialog.SettingsTable{
         if(!(setting instanceof RbmStyle.SpacerSetting)){
             renderedSettingCount++;
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Cons<Boolean> extractCheckChangedCallback(SettingsMenuDialog.SettingsTable.Setting setting){
+        if(setting == null) return null;
+        if(setting instanceof RbmStyle.IconCheckSetting){
+            return ((RbmStyle.IconCheckSetting)setting).changedCallback();
+        }
+        // Walk class hierarchy to extract `changed` (or Boolc / Cons<Boolean>) callback from
+        // custom CheckSetting subclasses across PGMM / SPDB / SP / RBM / BHK and vanilla CheckSetting.
+        Class<?> cls = setting.getClass();
+        while(cls != null && cls != Object.class){
+            try{
+                Field named = cls.getDeclaredField("changed");
+                named.setAccessible(true);
+                Cons<Boolean> wrapped = wrapBooleanCallback(named.get(setting));
+                if(wrapped != null) return wrapped;
+            }catch(Throwable ignored){
+            }
+            try{
+                Field[] fields = cls.getDeclaredFields();
+                for(int i = 0; i < fields.length; i++){
+                    Field f = fields[i];
+                    Class<?> ft = f.getType();
+                    if(Boolc.class.isAssignableFrom(ft) || Cons.class.isAssignableFrom(ft)){
+                        f.setAccessible(true);
+                        Cons<Boolean> wrapped = wrapBooleanCallback(f.get(setting));
+                        if(wrapped != null) return wrapped;
+                    }
+                }
+            }catch(Throwable ignored){
+            }
+            cls = cls.getSuperclass();
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Cons<Boolean> wrapBooleanCallback(Object raw){
+        if(raw instanceof Boolc){
+            Boolc bc = (Boolc)raw;
+            return bc::get;
+        }
+        if(raw instanceof Cons){
+            return (Cons<Boolean>)raw;
+        }
+        return null;
     }
 
     private static boolean isSectionHeaderSetting(SettingsMenuDialog.SettingsTable.Setting setting){

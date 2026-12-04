@@ -35,7 +35,7 @@ public final class NeonOverlayBootstrap {
 
     private static void ensureKeybind() {
         if (overlayBind != null) return;
-        overlayBind = KeyBind.add("overlayUI", KeyCode.z, "mindustryX");
+        overlayBind = KeyBind.add("overlayUI", KeyCode.f7, "mindustryX");
         Log.info("[Neon Embedded Overlay] keybind registered: overlayUI default=Z category=mindustryX");
     }
 

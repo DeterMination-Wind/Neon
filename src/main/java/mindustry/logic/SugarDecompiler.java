@@ -2269,7 +2269,7 @@ public final class SugarDecompiler{
          * Recovers the @counter jump-table lowering of a switch. See {@link #matchEqualSnap}.
          */
         private List<Frame> trySwitchTable(int at, int limit){
-            if(at >= limit) return List.of();
+            if(at >= limit) return Collections.emptyList();
             double min = 0;
             int cursor = at;
             String switchValue;
@@ -2279,7 +2279,7 @@ public final class SugarDecompiler{
             if(hasSub){
                 Double parsed = integerLiteral(first.token(4));
                 if(parsed == null || parsed != Math.rint(parsed) || Math.abs(parsed) > 9007199254740992d
-                    || first.token(3).isEmpty()) return List.of();
+                    || first.token(3).isEmpty()) return Collections.emptyList();
                 min = parsed;
                 switchValue = first.token(3);
                 cursor++;
@@ -2293,9 +2293,9 @@ public final class SugarDecompiler{
             if(snapped){
                 Statement floor = program.statements.get(floorAt);
                 if(hasSub){
-                    if(!floor.token(3).equals(first.token(2))) return List.of();
+                    if(!floor.token(3).equals(first.token(2))) return Collections.emptyList();
                 }else if(floor.token(3).isEmpty()){
-                    return List.of();
+                    return Collections.emptyList();
                 }else{
                     switchValue = floor.token(3);
                 }
@@ -2303,49 +2303,49 @@ public final class SugarDecompiler{
             }
 
             // lower bound: jump D lessThan <idx> 0
-            if(cursor + 2 >= limit) return List.of();
+            if(cursor + 2 >= limit) return Collections.emptyList();
             Statement guardLow = program.statements.get(cursor);
             if(guardLow.target < 0
-                || !(guardLow.isConditional() && "lessThan".equals(guardLow.token(2)) && "0".equals(guardLow.token(4)))) return List.of();
+                || !(guardLow.isConditional() && "lessThan".equals(guardLow.token(2)) && "0".equals(guardLow.token(4)))) return Collections.emptyList();
             String idx = guardLow.token(3);
-            if(idx.isEmpty()) return List.of();
+            if(idx.isEmpty()) return Collections.emptyList();
             if(snapped){
-                if(!idx.equals(program.statements.get(floorAt).token(2))) return List.of();
+                if(!idx.equals(program.statements.get(floorAt).token(2))) return Collections.emptyList();
             }else if(hasSub){
-                if(!idx.equals(first.token(2))) return List.of();
+                if(!idx.equals(first.token(2))) return Collections.emptyList();
             }else{
                 // The snap's own bounds use __ls_sw_fl_; that is not a second table.
-                if(idx.startsWith("__ls_sw_fl_")) return List.of();
+                if(idx.startsWith("__ls_sw_fl_")) return Collections.emptyList();
                 switchValue = idx;
             }
 
             // upper bound: jump D greaterThan <idx> <span-1>
             Statement guardHigh = program.statements.get(cursor + 1);
             if(!(guardHigh.isConditional() && "greaterThan".equals(guardHigh.token(2))
-                && guardHigh.token(3).equals(idx) && guardHigh.target == guardLow.target)) return List.of();
+                && guardHigh.token(3).equals(idx) && guardHigh.target == guardLow.target)) return Collections.emptyList();
             Double spanMinusOne = integerLiteral(guardHigh.token(4));
-            if(spanMinusOne == null || spanMinusOne < 0 || spanMinusOne > SugarFunctions.MAX_TABLE_SPAN - 1) return List.of();
+            if(spanMinusOne == null || spanMinusOne < 0 || spanMinusOne > SugarFunctions.MAX_TABLE_SPAN - 1) return Collections.emptyList();
             int span = (int)(double)spanMinusOne + 1;
 
             // dispatch: op add @counter @counter <idx>
             Statement dispatch = program.statements.get(cursor + 2);
             if(!(dispatch.kind().equals("op") && dispatch.tokens.length >= 5
                 && "add".equals(dispatch.token(1)) && "@counter".equals(dispatch.token(2))
-                && "@counter".equals(dispatch.token(3)) && dispatch.token(4).equals(idx))) return List.of();
+                && "@counter".equals(dispatch.token(3)) && dispatch.token(4).equals(idx))) return Collections.emptyList();
 
             int rowsStart = cursor + 3;
             int lastRow = rowsStart + span - 1;
-            if(lastRow >= limit) return List.of();
+            if(lastRow >= limit) return Collections.emptyList();
             int[] rowTargets = new int[span];
             for(int k = 0; k < span; k++){
                 Statement row = program.statements.get(rowsStart + k);
-                if(!row.isAlways() || row.target < 0) return List.of();
+                if(!row.isAlways() || row.target < 0) return Collections.emptyList();
                 rowTargets[k] = row.target;
             }
 
             int exit = switchEndBeyond(guardLow.target, lastRow + 1, limit);
             int defaultStart = exit == guardLow.target ? -1 : guardLow.target;
-            if(exit <= lastRow || exit > limit) return List.of();
+            if(exit <= lastRow || exit > limit) return Collections.emptyList();
             int terminalExit = followAlwaysChain(exit);
             int guardTerminal = followAlwaysChain(guardLow.target);
 
@@ -2357,10 +2357,10 @@ public final class SugarDecompiler{
                 long value = (long)min + k;
                 int target = rowTargets[k];
                 if(target == guardLow.target || target == guardTerminal) continue;
-                if(target < lastRow + 1 || target >= exit) return List.of();
+                if(target < lastRow + 1 || target >= exit) return Collections.emptyList();
                 interior.computeIfAbsent(target, key -> new TreeSet<>()).add(value);
             }
-            if(interior.isEmpty()) return List.of();
+            if(interior.isEmpty()) return Collections.emptyList();
 
             Frame frame = new Frame();
             frame.kind = Frame.Kind.SWITCH;
@@ -2990,9 +2990,9 @@ public final class SugarDecompiler{
         }
 
         private List<Frame> trySwitch(int at, int limit){
-            if(at >= limit) return List.of();
+            if(at >= limit) return Collections.emptyList();
             Statement first = program.statements.get(at);
-            if(!first.isConditional() || !first.token(2).equals("equal")) return List.of();
+            if(!first.isConditional() || !first.token(2).equals("equal")) return Collections.emptyList();
             String value = first.token(3);
             List<Integer> targets = new ArrayList<>();
             List<String> values = new ArrayList<>();
@@ -3005,19 +3005,19 @@ public final class SugarDecompiler{
                 values.add(dispatch.token(4));
                 cursor++;
             }
-            if(targets.isEmpty() || cursor >= limit) return List.of();
+            if(targets.isEmpty() || cursor >= limit) return Collections.emptyList();
             Statement defaultJump = program.statements.get(cursor);
-            if(!defaultJump.isAlways()) return List.of();
+            if(!defaultJump.isAlways()) return Collections.emptyList();
             // With a `default` case the trailing jump lands on that body (inside the switch) and
             // the real end is where its breaks go; without one the two are the same position.
             int exit = switchEndBeyond(defaultJump.target, cursor + 1, limit);
-            if(exit <= cursor || exit > limit || targets.get(0) != cursor + 1) return List.of();
+            if(exit <= cursor || exit > limit || targets.get(0) != cursor + 1) return Collections.emptyList();
             // Case targets may repeat: adjacent zero-length labels (case 5 / case 6 sharing a
             // body) lower to consecutive chain entries with the same target, and recover as
             // empty-bodied case labels. Trailing empty cases collapse onto the exit position
             // itself, so only a strictly-later target is unstructured.
-            for(int i = 0; i + 1 < targets.size(); i++) if(targets.get(i) > targets.get(i + 1)) return List.of();
-            for(int target : targets) if(target <= cursor || target > exit) return List.of();
+            for(int i = 0; i + 1 < targets.size(); i++) if(targets.get(i) > targets.get(i + 1)) return Collections.emptyList();
+            for(int target : targets) if(target <= cursor || target > exit) return Collections.emptyList();
             Frame frame = new Frame();
             frame.kind = Frame.Kind.SWITCH;
             frame.start = at; frame.exit = exit; frame.resume = exit;

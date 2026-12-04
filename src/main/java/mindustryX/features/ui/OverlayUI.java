@@ -256,12 +256,12 @@ public class OverlayUI {
         }
 
         private WindowData load() {
-            if (Core.settings == null || !Core.settings.has(name)) {
+            if (Core.settings == null || (!Core.settings.has("neoncompat." + name) && !Core.settings.has(name))) {
                 return new WindowData();
             }
 
             try {
-                String raw = Core.settings.getString(name, null);
+                String raw = (Core.settings.get("neoncompat." + name, null) instanceof String ? (String)Core.settings.get("neoncompat." + name, null) : (Core.settings.get(name, null) instanceof String ? (String)Core.settings.get(name, null) : null));
                 if (raw == null || raw.isEmpty()) return new WindowData();
                 WindowData data = OverlayCompatJson.parse(raw);
                 return data == null ? new WindowData() : data;
@@ -275,7 +275,7 @@ public class OverlayUI {
         private void save(WindowData data) {
             if (Core.settings == null) return;
             try {
-                Core.settings.put(name, OverlayCompatJson.write(data));
+                Core.settings.put("neoncompat." + name, OverlayCompatJson.write(data));
             } catch (Throwable t) {
                 Log.err("[OverlayCompatBridge] failed to save window setting: @", name);
                 Log.err(t);
@@ -463,6 +463,7 @@ public class OverlayUI {
         }
 
         private void clampToScene() {
+            if (Core.scene == null || Core.scene.getWidth() <= 1f || Core.scene.getHeight() <= 1f) return;
             width = Math.min(width, Core.scene.getWidth());
             height = Math.min(height, Core.scene.getHeight());
         }
@@ -660,6 +661,7 @@ public class OverlayUI {
         }
 
         private void unapplyScale() {
+            if (data.getValue().getScale() <= 0f) return;
             float scale = data.getValue().getScale();
             x = (x + width / 2f) - (width / scale) / 2f;
             y = (y + height / 2f) - (height / scale) / 2f;
@@ -927,6 +929,7 @@ public class OverlayUI {
         panel.addListener(new InputListener() {
             @Override
             public void exit(InputEvent event, float x, float y, int pointer, Element toActor) {
+                if (Vars.mobile) return;
                 if (panel.hit(x, y, false) == null) {
                     panel.remove();
                 }
@@ -1080,6 +1083,7 @@ public class OverlayUI {
     }
 
     private void initDynamicAdsorption() {
+        if (Vars.ui == null || Vars.ui.hudGroup == null) return;
         Element minimap = Vars.ui.hudGroup.find("minimap");
         Group minimapParent = minimap == null ? null : minimap.parent;
         if (minimapParent != null) {

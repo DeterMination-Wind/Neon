@@ -70,6 +70,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private TsTokenBuffer highlightTokens;
     private CodeLanguage language = CodeLanguage.TS;
     private List<TsDiagnostic> diagnostics = Collections.emptyList();
+    private int fontGeneration = -1;
     private final Map<Integer, TsDiagnostic.Severity> lineSeverity = new HashMap<>();
     private ScrollPane hostScrollPane;
     private float maxLineWidth = 360f;
@@ -87,6 +88,10 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     private float mobileDownLocalY;
     private boolean mobileTouchPending;
     private boolean mobileTouchMoved;
+    private long lastMouseHoverMillis;
+    private float lastMouseHoverStageX = Float.NaN;
+    private float lastMouseHoverStageY = Float.NaN;
+    private boolean desktopPointerActive;
     private long documentVersion = 0L;
     public Runnable onTouchDismissPopup;
     public Intc onCtrlClick;
@@ -341,6 +346,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
     }
 
     private void applyVectorFont(){
+        fontGeneration = TsVectorFontCache.generation();
         Font vf = TsVectorFontCache.get(getCodeFontScale());
         if(vf != null && this.style != null){
             this.style.font = vf;
@@ -349,6 +355,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     /** Returns the active crisp vector font currently used by this editor. */
     public Font getEditorFont(){
+        if(fontGeneration != TsVectorFontCache.generation()) applyVectorFont();
         if(this.style != null && this.style.font != null) return this.style.font;
         return Fonts.def;
     }
@@ -396,6 +403,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
 
     @Override
     public void draw(){
+        getEditorFont();
         boolean scaled = beginScaledFont();
         try{
             super.draw();
@@ -1174,16 +1182,49 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
             }
 
             @Override
+            public boolean mouseMoved(InputEvent event, float x, float y){
+                // Touchscreens do not emit hover mouseMoved events; Bluetooth/USB mice on tablets do.
+                lastMouseHoverMillis = Time.millis();
+                lastMouseHoverStageX = event.stageX;
+                lastMouseHoverStageY = event.stageY;
+                return false;
+            }
+
+            private boolean isMouseOrSelectionGesture(InputEvent event, float x, float y){
+                if(Core.input != null && (Core.input.shift() || Core.input.ctrl())) return true;
+                long now = Time.millis();
+                if(lastMouseHoverMillis > 0L && (now - lastMouseHoverMillis) <= 10000L
+                    && !Float.isNaN(lastMouseHoverStageX) && !Float.isNaN(lastMouseHoverStageY)){
+                    float dx = event.stageX - lastMouseHoverStageX;
+                    float dy = event.stageY - lastMouseHoverStageY;
+                    float tol = arc.scene.ui.layout.Scl.scl(28f);
+                    if(dx * dx + dy * dy <= tol * tol){
+                        return true;
+                    }
+                }
+                // Double-tap-and-drag within the double-click window also enters selection drag.
+                if(lastClickMillis > 0L && (now - lastClickMillis) < 380L){
+                    int idx = charIndexAt(x, y);
+                    if(Math.abs(idx - lastClickIndex) <= 2){
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            @Override
             public boolean touchDown(InputEvent event, float x, float y, int pointer, KeyCode button){
                 if(pointer > 0) return false;
                 draggedDuringTouch = false;
+                desktopPointerActive = false;
                 // Prevent base.touchDown from calling Core.input.setOnscreenKeyboardVisible(true)
                 // on GLSurfaceView when MobileImeBridge owns the soft keyboard.
                 hasInputDialog = MobileImeBridge.get().isAvailable();
 
-                // Workbench parity on mobile: touchDown does NOT move caret or raise IME so
+                // Workbench parity on mobile: single-finger touchDown does NOT move caret or raise IME so
                 // scrolling never interrupts composing text or triggers restartInput().
-                if(mindustry.Vars.mobile && button == KeyCode.mouseLeft){
+                // Bypass when a Bluetooth/USB mouse, Shift/Ctrl modifier, or double-tap-drag is active.
+                if(mindustry.Vars.mobile && button == KeyCode.mouseLeft && !isMouseOrSelectionGesture(event, x, y)){
                     mobileTouchPending = true;
                     mobileTouchMoved = false;
                     mobileDownStageX = event.stageX;
@@ -1192,6 +1233,7 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     mobileDownLocalY = y;
                     return true;
                 }
+                desktopPointerActive = true;
 
                 if(onTouchDismissPopup != null) onTouchDismissPopup.run();
                 boolean prevHasSel = hasSel();
@@ -1279,6 +1321,14 @@ public class CodeTextArea extends TextArea implements MobileImeBridge.Client{
                     return;
                 }
                 draggingSelection = false;
+                if(desktopPointerActive){
+                    desktopPointerActive = false;
+                    if(lastMouseHoverMillis > 0L){
+                        lastMouseHoverMillis = Time.millis();
+                        lastMouseHoverStageX = event.stageX;
+                        lastMouseHoverStageY = event.stageY;
+                    }
+                }
                 base.touchUp(event, x, y, pointer, button);
                 if(draggedDuringTouch){
                     draggedDuringTouch = false;

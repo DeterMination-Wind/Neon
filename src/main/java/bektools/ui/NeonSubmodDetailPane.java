@@ -24,11 +24,13 @@ public class NeonSubmodDetailPane extends Table{
 
     private final Table backBar;
     private final Table headerHost;
+    private final Table scrollContent;
     private final Table bodyHost;
     private final ScrollPane bodyScroll;
 
     private NeonSettingsModule currentModule;
     private boolean narrowMode;
+    private boolean compactLandscape;
     private float paneWidth = 640f;
     private float savedScrollY;
     private boolean rebuildingBody;
@@ -48,23 +50,67 @@ public class NeonSubmodDetailPane extends Table{
 
         backBar = new Table();
         backBar.left();
-        add(backBar).growX().minWidth(0f).row();
 
         headerHost = new Table();
         headerHost.top().left();
-        add(headerHost).growX().minWidth(0f).padBottom(8f).row();
 
         bodyHost = new Table();
         bodyHost.top().left();
-        bodyScroll = new ScrollPane(bodyHost, Styles.noBarPane);
+
+        scrollContent = new Table();
+        scrollContent.top().left();
+
+        bodyScroll = new ScrollPane(scrollContent, Styles.noBarPane);
         bodyScroll.setFadeScrollBars(false);
         bodyScroll.setScrollingDisabled(true, false);
         bodyScroll.setOverscroll(false, false);
         bodyScroll.update(() -> savedScrollY = bodyScroll.getScrollY());
-        add(bodyScroll).grow().minHeight(0f).row();
+
+        this.compactLandscape = detectCompactLandscape();
+        applyPaneLayout();
+    }
+
+    private static boolean detectCompactLandscape(){
+        return Core.scene != null && (Core.scene.getHeight() / Math.max(1f, arc.scene.ui.layout.Scl.scl(1f))) < 460f;
+    }
+
+    public void setCompactLandscape(boolean compact){
+        if(this.compactLandscape == compact) return;
+        this.compactLandscape = compact;
+        applyPaneLayout();
+        rebuildBackBar();
+        rebuildHeader();
+        invalidateHierarchy();
+    }
+
+    private void applyPaneLayout(){
+        clearChildren();
+        scrollContent.clearChildren();
+        if(compactLandscape){
+            // Compact landscape phone viewport (<460px height): move headerHost inside bodyScroll
+            // and hide standalone backBar so bodyScroll retains >= 60% of the screen height.
+            margin(4f, 8f, 4f, 8f);
+            backBar.clearChildren();
+            backBar.visible = false;
+            scrollContent.add(headerHost).growX().minWidth(0f).padBottom(6f).row();
+            scrollContent.add(bodyHost).growX().minWidth(0f).top().left().row();
+            add(bodyScroll).grow().minHeight(0f).row();
+        }else{
+            margin(10f);
+            backBar.visible = true;
+            add(backBar).growX().minWidth(0f).row();
+            add(headerHost).growX().minWidth(0f).padBottom(8f).row();
+            scrollContent.add(bodyHost).growX().minWidth(0f).top().left().row();
+            add(bodyScroll).grow().minHeight(0f).row();
+        }
     }
 
     public void showModule(NeonSettingsModule module, boolean narrow, float logicalPaneWidth, boolean resetScroll){
+        boolean nextCompact = detectCompactLandscape();
+        if(nextCompact != compactLandscape){
+            compactLandscape = nextCompact;
+            applyPaneLayout();
+        }
         boolean moduleChanged = currentModule == null || module == null || !currentModule.moduleId.equals(module.moduleId);
         this.currentModule = module;
         this.narrowMode = narrow;
@@ -96,7 +142,7 @@ public class NeonSubmodDetailPane extends Table{
 
     private void rebuildBackBar(){
         backBar.clearChildren();
-        if(!narrowMode || currentModule == null) return;
+        if(compactLandscape || !narrowMode || currentModule == null) return;
 
         backBar.table(VscodeSettingsStyle.sectionHeaderBackground(), bar -> {
             bar.left().margin(6f, 8f, 8f, 8f);
@@ -125,6 +171,11 @@ public class NeonSubmodDetailPane extends Table{
             // Row 1: Icon + Title + Metadata + Geometric Status Badge, underscored by gold rule
             card.table(VscodeSettingsStyle.titleRuleBackground(), topRow -> {
                 topRow.left().margin(0f, 0f, 8f, 0f);
+                if(compactLandscape && narrowMode){
+                    topRow.button(Core.bundle.get("bektools.ui.nav.back", "Back"), Icon.left, VscodeSettingsStyle.flatButtonStyle(), () -> {
+                        if(onBackRequested != null) onBackRequested.run();
+                    }).height(28f).padRight(8f);
+                }
                 if(module.icon != null){
                     Image ic = new Image(module.icon);
                     ic.setScaling(Scaling.fit);
@@ -142,6 +193,8 @@ public class NeonSubmodDetailPane extends Table{
                 Label metaLabel = new Label(module.tab.title() + "  //  " + module.moduleId.toUpperCase(java.util.Locale.ROOT));
                 metaLabel.setFontScale(0.82f);
                 metaLabel.setColor(VscodeSettingsStyle.mutedColor());
+                metaLabel.setWrap(true);
+                // keep wrap without conflicting ellipsis
                 titles.add(metaLabel).left().growX().minWidth(0f).padTop(2f).row();
 
                 topRow.add(titles).left().growX().minWidth(0f);

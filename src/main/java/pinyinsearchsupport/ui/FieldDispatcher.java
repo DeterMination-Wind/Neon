@@ -69,16 +69,24 @@ public final class FieldDispatcher{
     private int consecutiveScanFailures;
     private long scanCooldownUntilMs;
 
+    public boolean hasTrackedFields(){
+        return !records.isEmpty();
+    }
+
     public void scan(){
         if(Vars.headless || Core.scene == null || Core.scene.root == null) return;
+
+        boolean enabled = PinyinSearchSupportMod.isEffectivelyEnabled();
+        if(!enabled){
+            if(!records.isEmpty()) sweepStaleRecords(true);
+            return;
+        }
 
         long now = System.currentTimeMillis();
         if(scanCooldownUntilMs > 0L && now < scanCooldownUntilMs) return;
 
         try{
-            boolean enabled = getSettingBool(PinyinSearchSupportMod.keyEnabled, true);
-            sweepStaleRecords(!enabled);
-            if(!enabled) return;
+            sweepStaleRecords(false);
 
             if(!keysCollected) collectBundleKeys();
 
@@ -279,7 +287,7 @@ public final class FieldDispatcher{
         record.cancelDebounce();
         record.resetRefreshGuard();
 
-        if(!getSettingBool(PinyinSearchSupportMod.keyEnabled, true)){
+        if(!PinyinSearchSupportMod.isEffectivelyEnabled()){
             record.snapshot = null;
             record.state = FieldState.IDLE;
             fireVanillaGuarded(field, record);

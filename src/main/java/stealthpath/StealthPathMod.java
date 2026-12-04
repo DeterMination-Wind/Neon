@@ -92,6 +92,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
 
 
     private static final String keyEnabled = "sp-enabled";
+    private static final String keyPenetrateFog = "sp-penetrate-fog";
     private static final String keyProMode = "sp-pro-mode";
     private static final String keyOverlayWindowMode = "sp-ov-window-mode";
     private static final String keyOverlayWindowDamage = "sp-ov-window-damage";
@@ -584,6 +585,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
     private void ensureDefaults(){
         if(!bekBundled) GithubUpdateCheck.applyDefaults();
         Core.settings.defaults(keyEnabled, true);
+        Core.settings.defaults(keyPenetrateFog, false);
         Core.settings.defaults(keyProMode, false);
         Core.settings.defaults(keyOverlayWindowMode, true);
         Core.settings.defaults(keyOverlayWindowDamage, true);
@@ -657,9 +659,9 @@ public class StealthPathMod extends mindustry.mod.Mod{
         keybindAll = KeyBind.add("sp_path_all", KeyCode.y, "stealthpath");
         keybindModifier = KeyBind.add("sp_modifier", KeyCode.unset, "stealthpath");
         keybindCycleMode = KeyBind.add("sp_mode_cycle", KeyCode.k, "stealthpath");
-        keybindThreatMode = KeyBind.add("sp_threat_cycle", KeyCode.l, "stealthpath");
+        keybindThreatMode = KeyBind.add("sp_threat_cycle", KeyCode.unset, "stealthpath");
         keybindAutoMouse = KeyBind.add("sp_auto_mouse", KeyCode.n, "stealthpath");
-        keybindAutoAttack = KeyBind.add("sp_auto_attack", KeyCode.m, "stealthpath");
+        keybindAutoAttack = KeyBind.add("sp_auto_attack", KeyCode.unset, "stealthpath");
         keybindAutoMove = KeyBind.add("sp_auto_move", KeyCode.mouseRight, "stealthpath");
         keybindDebugRisk = KeyBind.add("sp_debug_risk", KeyCode.j, "stealthpath");
     }
@@ -675,6 +677,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
             table.pref(new HeaderSetting("@sp.section.general", null));
             table.pref(new IconCheckSetting(keyEnabled, true, null, null));
+            table.pref(new IconCheckSetting(keyPenetrateFog, false, null, null));
             table.pref(new IconCheckSetting(keyShowToasts, true, null, null));
             table.pref(new IconCheckSetting(keyDebugLogs, true, null, null));
             table.pref(new IconCheckSetting(keyProMode, false, null, null));
@@ -874,6 +877,22 @@ public class StealthPathMod extends mindustry.mod.Mod{
         }).growX().padTop(6f);
     }
 
+    private static boolean isFogVisibleToPlayer(Building b){
+        if(b == null) return false;
+        if(state == null || state.rules == null || !state.rules.fog) return true;
+        if(Core.settings.getBool(keyPenetrateFog, false)) return true;
+        if(mindustry.Vars.fogControl == null || player == null) return false;
+        return mindustry.Vars.fogControl.isVisibleTile(player.team(), b.tileX(), b.tileY());
+    }
+
+    private static boolean isUnitFogVisibleToPlayer(Unit u){
+        if(u == null) return false;
+        if(state == null || state.rules == null || !state.rules.fog) return true;
+        if(Core.settings.getBool(keyPenetrateFog, false)) return true;
+        if(mindustry.Vars.fogControl == null || player == null) return false;
+        return mindustry.Vars.fogControl.isVisible(player.team(), u.x, u.y);
+    }
+
     private void addGoalInputSourceRow(Table table){
         table.row();
         table.table(Tex.button, t -> {
@@ -887,7 +906,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
                 .get();
 
             sourceButton.update(() -> sourceButton.setText(goalInputSourceDisplay(Core.settings.getInt(keyGoalInputSource, goalInputMouse))));
-        }).growX().padTop(6f);
+        }).growX().padTop(6f).row();
     }
 
     private void cycleGoalInputSource(){
@@ -2706,6 +2725,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
                 Building b = tile.build;
                 if(b == null) continue;
                 if(b.tileX() != x || b.tileY() != y) continue;
+                if(player != null && b.team != player.team() && !isFogVisibleToPlayer(b)) continue;
                 tmpBuildings.add(b);
             }
         }
@@ -2731,6 +2751,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
             Building b = builds.get(i);
             if(b == null) continue;
             if(b.team == player.team()) continue;
+            if(!isFogVisibleToPlayer(b)) continue;
 
             boolean isDerelict = b.team == Team.derelict;
 
@@ -3807,6 +3828,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
             Building b = builds.get(i);
             if(b == null) continue;
             if(b.team == myTeam) continue;
+            if(!isFogVisibleToPlayer(b)) continue;
             if(!canTurretThreatMode(b, threatsAir, threatsGround)) continue;
             if(estimateTurretThreatDps(b) <= 0.0001f) continue;
 
@@ -4272,6 +4294,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
         for(int i = 0; i < Groups.unit.size(); i++){
             Unit u = Groups.unit.index(i);
             if(u == null) continue;
+            if(!isUnitFogVisibleToPlayer(u)) continue;
             if(u.team == player.team()) continue;
             if(!u.isAdded() || u.dead()) continue;
             if(!((threatsAir && u.type.targetAir) || (threatsGround && u.type.targetGround))) continue;
@@ -5434,12 +5457,12 @@ public class StealthPathMod extends mindustry.mod.Mod{
             t.background(borderDraw);
             t.margin(6f);
             t.add("SP").color(accent).padRight(6f);
-            t.add("状态").color(key);
+            t.add(Core.bundle.get("sp.overlay.status", "Status")).color(key);
         }).growX().row();
 
         overlayModeContent.table(t -> {
             t.left().defaults().minWidth(0f);
-            t.add("模式").color(key).padRight(8f);
+            t.add(Core.bundle.get("sp.overlay.mode", "Mode")).color(key).padRight(8f);
             overlayModeValue = new Label("", Styles.outlineLabel);
             overlayModeValue.setWrap(true);
             overlayModeValue.setColor(value);
@@ -5449,7 +5472,7 @@ public class StealthPathMod extends mindustry.mod.Mod{
 
         overlayModeContent.table(t -> {
             t.left().defaults().minWidth(0f);
-            t.add("威胁").color(key).padRight(8f);
+            t.add(Core.bundle.get("sp.overlay.threat", "Threat")).color(key).padRight(8f);
             overlayThreatValue = new Label("", Styles.outlineLabel);
             overlayThreatValue.setWrap(true);
             overlayThreatValue.setColor(type);

@@ -1,6 +1,5 @@
 package tripwire;
 
-import arc.Core;
 import arc.func.Boolp;
 import arc.graphics.Color;
 import arc.scene.event.Touchable;
@@ -29,20 +28,20 @@ public final class TripwireOverlayUi {
 
         OverlayUiBridge.OverlayWindowHandle draw = overlayUi.registerWindow(
             drawWindowName,
-            buttonWindow("tripwire.overlay.draw", "tripwire.overlay.drawing", Pal.accent, TripwireInput::isDrawHoldActive, TripwireInput::pressDrawButton),
+            buttonWindow("绘制", "绘制中", Pal.accent, TripwireInput::isDrawHoldActive, TripwireInput::pressDrawButton),
             TripwireInput::overlayAvailable
         );
         draw.configure(false, true);
 
         OverlayUiBridge.OverlayWindowHandle delete = overlayUi.registerWindow(
             deleteWindowName,
-            buttonWindow("tripwire.overlay.delete", "tripwire.overlay.deleting", Pal.remove, TripwireInput::isDeleteHoldActive, TripwireInput::pressDeleteButton),
+            buttonWindow("删除", "删除中", Pal.remove, TripwireInput::isDeleteHoldActive, TripwireInput::pressDeleteButton),
             TripwireInput::overlayAvailable
         );
         delete.configure(false, true);
     }
 
-    private static Table buttonWindow(String normalKey, String activeKey, Color activeColor, Boolp active, Runnable action) {
+    private static Table buttonWindow(String normalText, String activeText, Color activeColor, Boolp active, Runnable action) {
         ResizableButtonTable table = new ResizableButtonTable();
         table.touchable = Touchable.childrenOnly;
         table.defaults().grow().minSize(minButtonWidth, minButtonHeight);
@@ -51,7 +50,7 @@ public final class TripwireOverlayUi {
         button.getLabel().setAlignment(Align.center);
         button.update(() -> {
             boolean activeNow = active.get();
-            button.setText(Core.bundle.get(activeNow ? activeKey : normalKey));
+            button.setText(activeNow ? activeText : normalText);
             button.setChecked(activeNow);
             button.getLabel().setColor(activeNow ? activeColor : Color.white);
             button.setDisabled(!TripwireInput.overlayAvailable());

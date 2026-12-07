@@ -7,7 +7,6 @@ import mindustry.ui.dialogs.SettingsMenuDialog;
 
 public final class TripwireSettings {
     public static final String detectInterval = "tripwire-detect-interval";
-    public static final String penetrateFog = "tripwire-penetrate-fog";
     public static final String chatAlert = "tripwire-chat-alert";
     public static final String chatBatchDelay = "tripwire-chat-batch-delay";
     public static final String toastAlert = "tripwire-toast-alert";
@@ -32,8 +31,7 @@ public final class TripwireSettings {
         section(table, "tripwire-section-detection");
         migrateDetectionInterval();
         table.sliderPref(detectInterval, 150, 100, 200, 10, i -> i + "ms");
-        table.checkPref(penetrateFog, false);
-        table.checkPref(chatAlert, false);
+        table.checkPref(chatAlert, true);
         table.sliderPref(chatBatchDelay, defaultChatBatchDelayIndex, 0, chatBatchDelayMillis.length - 1, 1, TripwireSettings::formatChatBatchDelay);
         table.checkPref(toastAlert, true);
 
@@ -73,20 +71,12 @@ public final class TripwireSettings {
         if (value < 100) Core.settings.put(detectInterval, 150);
     }
 
-    public static boolean penetrateFog() {
-        return Core.settings.getBool(penetrateFog, false);
-    }
-
     public static boolean chatAlert() {
-        return Core.settings.getBool(chatAlert, false);
-    }
-
-    public static int chatBatchDelayMillis() {
-        return chatBatchDelayMillis[chatBatchDelayIndex()];
+        return Core.settings.getBool(chatAlert, true);
     }
 
     public static float chatBatchDelayTicks() {
-        return chatBatchDelayMillis() / 1000f * 60f;
+        return chatBatchDelayMillis[chatBatchDelayIndex()] / 1000f * 60f;
     }
 
     private static int chatBatchDelayIndex() {

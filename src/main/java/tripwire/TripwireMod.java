@@ -27,7 +27,6 @@ public class TripwireMod extends Mod {
     public TripwireMod(OverlayUiBridge overlayUi) {
         this.overlayUi = new TripwireOverlayUi(overlayUi);
         TripwireData.init();
-        TripwireAlert.init();
         TripwireInput.init();
         TripwireRenderer.init();
         TripwireDetector.init();

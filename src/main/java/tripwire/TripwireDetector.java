@@ -9,7 +9,6 @@ import mindustry.game.EventType;
 import mindustry.gen.Groups;
 import mindustry.gen.Unit;
 
-import static mindustry.Vars.fogControl;
 import static mindustry.Vars.player;
 import static mindustry.Vars.state;
 
@@ -37,8 +36,6 @@ public final class TripwireDetector {
         if (Time.time < nextDetectTime) return;
         nextDetectTime = Time.time + TripwireSettings.detectionMillis() / 1000f * 60f;
 
-        boolean checkFog = state.rules != null && state.rules.fog && !TripwireSettings.penetrateFog() && fogControl != null;
-
         staleUnits.clear();
         for (Unit unit : lastPositions.keys()) {
             if (unit == null || !unit.isValid() || !unit.isAdded() || unit.dead()) staleUnits.add(unit);
@@ -52,10 +49,6 @@ public final class TripwireDetector {
                 continue;
             }
             if (!unit.isAdded() || unit.dead()) {
-                lastPositions.remove(unit);
-                continue;
-            }
-            if (checkFog && !fogControl.isVisible(player.team(), unit.x, unit.y)) {
                 lastPositions.remove(unit);
                 continue;
             }

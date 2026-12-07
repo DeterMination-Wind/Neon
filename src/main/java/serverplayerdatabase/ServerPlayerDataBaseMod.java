@@ -78,6 +78,7 @@ public class ServerPlayerDataBaseMod extends Mod{
     /** When true, this mod is running as a bundled component inside Neon. */
     public static boolean bekBundled = false;
 
+
     private static final String overlayQueryWindowName = "玩家数据库 / DB Query";
     private static final String overlayDebugWindowName = "解析调试 / Parser Debug";
 
@@ -916,6 +917,7 @@ public class ServerPlayerDataBaseMod extends Mod{
     private void registerSettings(){
         if(Vars.ui == null || Vars.ui.settings == null) return;
         if(bekBundled) return;
+
 
 
         Core.settings.defaults(keyCollect, true);

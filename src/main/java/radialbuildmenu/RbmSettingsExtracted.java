@@ -97,7 +97,7 @@ final class WideSliderSetting extends SettingsMenuDialog.SettingsTable.Setting{
         slider.change();
 
         // leave room for the vertical scrollbar on the right side
-        addDesc(table.stack(slider, content).growX().minWidth(0f).left().padTop(4f).get());
+        addDesc(table.stack(slider, content).width(RadialBuildMenuMod.prefWidth() - 64f).left().padTop(4f).get());
         table.row();
     }
 }
@@ -130,7 +130,7 @@ final class IconCheckSetting extends SettingsMenuDialog.SettingsTable.Setting{
             t.left().margin(10f);
             if(icon != null) t.image(icon).size(20f).padRight(8f);
             t.add(box).left().growX().minWidth(0f);
-        }).growX().minWidth(0f).left().padTop(6f);
+        }).width(RadialBuildMenuMod.prefWidth()).left().padTop(6f);
 
         addDesc(box);
         table.row();
@@ -176,7 +176,7 @@ final class IconSliderSetting extends SettingsMenuDialog.SettingsTable.Setting{
         });
         slider.change();
 
-        addDesc(table.stack(slider, content).growX().minWidth(0f).left().padTop(6f).get());
+        addDesc(table.stack(slider, content).width(RadialBuildMenuMod.prefWidth()).left().padTop(6f).get());
         table.row();
     }
 }

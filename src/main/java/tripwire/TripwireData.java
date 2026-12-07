@@ -4,7 +4,6 @@ import arc.Events;
 import arc.math.geom.Vec2;
 import arc.struct.Seq;
 import mindustry.ctype.ContentType;
-import mindustry.game.EventType;
 import mindustry.game.Team;
 import mindustry.io.SaveFileReader;
 import mindustry.io.SaveVersion;
@@ -29,8 +28,6 @@ public final class TripwireData {
         if (inited) return;
         inited = true;
 
-        Events.on(EventType.ResetEvent.class, e -> clear());
-
         SaveVersion.addCustomChunk("tripwire-data", new SaveFileReader.CustomChunk() {
             @Override
             public void write(DataOutput stream) throws IOException {
@@ -50,11 +47,6 @@ public final class TripwireData {
                     }
                     stream.writeInt(fence.team == null ? Team.derelict.id : fence.team.id);
                 }
-            }
-
-            @Override
-            public void read(DataInput stream, int length) throws IOException {
-                read(stream);
             }
 
             @Override
@@ -82,6 +74,13 @@ public final class TripwireData {
                     fences.add(fence);
                     nextId = Math.max(nextId, id + 1);
                 }
+            }
+
+            // Android desugars host-interface default methods to abstract, so the inherited
+            // CustomChunk#read(DataInput, int) forwarder must be materialized explicitly.
+            @Override
+            public void read(DataInput stream, int length) throws IOException {
+                read(stream);
             }
 
             @Override

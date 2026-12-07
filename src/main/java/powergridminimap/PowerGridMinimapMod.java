@@ -86,7 +86,6 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import static mindustry.Vars.control;
-import static mindustry.Vars.fogControl;
 import static mindustry.Vars.player;
 import static mindustry.Vars.renderer;
 import static mindustry.Vars.state;
@@ -105,7 +104,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
     private static final String powerChartName = "pgmm-power-chart";
 
     private static final String keyEnabled = "pgmm-enabled";
-    private static final String keyPenetrateFog = "pgmm-penetrate-fog";
     private static final String keyGridAlpha = "pgmm-gridalpha";
     private static final String keyMarkerScale = "pgmm-markerscale";
     private static final String keyMarkerColor = "pgmm-markercolor";
@@ -185,7 +183,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         xOverlayUi = overlayUi;
         Events.on(ClientLoadEvent.class, e -> {
             Core.settings.defaults(keyEnabled, true);
-            Core.settings.defaults(keyPenetrateFog, false);
             Core.settings.defaults(keyGridAlpha, 40);
             Core.settings.defaults(keyMarkerScale, 100);
             Core.settings.defaults(keyMarkerColor, "ffffff");
@@ -495,7 +492,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             // Match MindustryX settings style (icon + Tex.button rows + wrapped titles).
             table.pref(new PgmmSettingsWidgets.HeaderSetting(Core.bundle.get("pgmm.section.basic", "Basic"), Icon.settings));
             table.pref(new PgmmSettingsWidgets.IconCheckSetting(keyEnabled, true, Icon.eyeSmall, null));
-            table.pref(new PgmmSettingsWidgets.IconCheckSetting(keyPenetrateFog, false, Icon.eyeSmall, v -> cache.forceRebuildNow()));
             table.pref(new PgmmSettingsWidgets.IconSliderSetting(keyGridAlpha, 40, 0, 100, 5, Icon.imageSmall, v -> v + "%", null));
             table.pref(new PgmmSettingsWidgets.IconCheckSetting(keyShowBalance, true, Icon.infoSmall, null));
             table.pref(new PgmmSettingsWidgets.IconSliderSetting(keyMarkerScale, 100, 50, 300, 10, Icon.resizeSmall, v -> v + "%", null));
@@ -754,18 +750,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         });
     }
 
-    private static boolean shouldCheckFog(){
-        return state != null && state.rules != null && state.rules.fog
-            && !Core.settings.getBool(keyPenetrateFog, false)
-            && fogControl != null && player != null;
-    }
-
-    private static boolean isBuildingVisible(mindustry.gen.Building b, boolean checkFog){
-        if(b == null) return false;
-        if(!checkFog) return true;
-        return fogControl.isVisibleTile(player.team(), b.tileX(), b.tileY());
-    }
-
     private boolean computeGridCenter(GridInfo info, Vec2 out){
         if(info == null) return false;
         if(info.hasCenter){
@@ -776,7 +760,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         PowerGraph graph = info.graph;
         if(graph == null || graph.all == null || graph.all.isEmpty()) return false;
 
-        boolean checkFog = shouldCheckFog();
         float sumx = 0f, sumy = 0f;
         int count = 0;
         Team team = info.team;
@@ -784,7 +767,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         for(int i = 0; i < all.size; i++){
             mindustry.gen.Building b = all.get(i);
             if(b == null || team != null && b.team != team) continue;
-            if(!isBuildingVisible(b, checkFog)) continue;
             sumx += b.x;
             sumy += b.y;
             count++;
@@ -1702,7 +1684,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         private boolean fullDirty = true;
 
         private int lastIgnoreAreaTiles = Integer.MIN_VALUE;
-        private int lastPenetrateFog = -1;
 
         //fullscreen overlay cache
         private float nextFullUpdateTime = 0f;
@@ -1744,7 +1725,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             basicDirty = true;
             fullDirty = true;
             lastIgnoreAreaTiles = Integer.MIN_VALUE;
-            lastPenetrateFog = -1;
 
             if(fullOverlayPixmap != null){
                 fullOverlayPixmap.dispose();
@@ -1792,10 +1772,8 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             }
 
             int ignoreAreaTiles = Mathf.clamp(Core.settings.getInt(keyIgnoreAreaTiles, 0), 0, 1000000);
-            int penetrateFogFlag = Core.settings.getBool(keyPenetrateFog, false) ? 1 : 0;
-            if(ignoreAreaTiles != lastIgnoreAreaTiles || penetrateFogFlag != lastPenetrateFog){
+            if(ignoreAreaTiles != lastIgnoreAreaTiles){
                 lastIgnoreAreaTiles = ignoreAreaTiles;
-                lastPenetrateFog = penetrateFogFlag;
                 basicDirty = true;
                 fullDirty = true;
                 nextUpdateTime = 0f;
@@ -1821,13 +1799,10 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             markerPoolUsed = 0;
             rectPoolUsed = 0;
 
-            boolean checkFog = shouldCheckFog();
-
             for(int i = 0; i < mindustry.gen.Groups.build.size(); i++){
                 mindustry.gen.Building build = mindustry.gen.Groups.build.index(i);
                 if(build == null || build.power == null) continue;
                 if(build.power.graph == null || build.power.graph.all == null || build.power.graph.all.isEmpty()) continue;
-                if(!isBuildingVisible(build, checkFog)) continue;
                 graphs.add(build.power.graph);
             }
 
@@ -1843,13 +1818,12 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
                 for(int bi = 0; bi < all.size; bi++){
                     mindustry.gen.Building b = all.get(bi);
                     if(b == null || b.team != team) continue;
-                    if(!isBuildingVisible(b, checkFog)) continue;
                     buildCount++;
                     if(buildCount > 1) break;
                 }
                 if(buildCount <= 1) continue;
 
-                if(ignoreAreaTiles > 0 && graphAreaTiles(graph, team, checkFog) < ignoreAreaTiles) continue;
+                if(ignoreAreaTiles > 0 && graphAreaTiles(graph, team) < ignoreAreaTiles) continue;
 
                 GridInfo info = new GridInfo();
                 info.graph = graph;
@@ -1857,7 +1831,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
                 grids.add(info);
 
                 //For sparse laser-linked grids, render one balance marker per contiguous "chunk" of buildings.
-                addClusterMarkers(info, checkFog);
+                addClusterMarkers(info);
             }
         }
 
@@ -1871,23 +1845,22 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             return null;
         }
 
-        private int graphAreaTiles(PowerGraph graph, Team team, boolean checkFog){
+        private int graphAreaTiles(PowerGraph graph, Team team){
             if(graph == null) return 0;
             tmpAreaSeen.clear();
             int area = 0;
-            area += addAreaTiles(graph.producers, team, checkFog);
-            area += addAreaTiles(graph.consumers, team, checkFog);
-            area += addAreaTiles(graph.batteries, team, checkFog);
+            area += addAreaTiles(graph.producers, team);
+            area += addAreaTiles(graph.consumers, team);
+            area += addAreaTiles(graph.batteries, team);
             return area;
         }
 
-        private int addAreaTiles(Seq<Building> builds, Team team, boolean checkFog){
+        private int addAreaTiles(Seq<Building> builds, Team team){
             if(builds == null || builds.isEmpty()) return 0;
             int sum = 0;
             for(int i = 0; i < builds.size; i++){
                 Building b = builds.get(i);
                 if(b == null || b.team != team || b.block == null) continue;
-                if(!isBuildingVisible(b, checkFog)) continue;
                 int pos = b.pos();
                 if(tmpAreaSeen.contains(pos)) continue;
                 tmpAreaSeen.add(pos);
@@ -1897,7 +1870,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             return sum;
         }
 
-        private void addClusterMarkers(GridInfo info, boolean checkFog){
+        private void addClusterMarkers(GridInfo info){
             PowerGraph graph = info.graph;
             if(graph == null || graph.all == null || graph.all.isEmpty()) return;
             Team team = info.team;
@@ -1913,7 +1886,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             for(int i = 0; i < all.size; i++){
                 mindustry.gen.Building b = all.get(i);
                 if(b == null || b.team != team || b.tile == null) continue;
-                if(!isBuildingVisible(b, checkFog)) continue;
                 b.tile.getLinkedTiles(t -> {
                     int pos = t.pos();
                     if(!tmpOccupied.contains(pos)){
@@ -2220,8 +2192,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             Arrays.fill(ownerPower, -1);
             Arrays.fill(overlayOwner, -1);
 
-            boolean checkFog = shouldCheckFog();
-
             // Step 1) Seed power-using building tiles.
             for(int gi = 0; gi < grids.size; gi++){
                 final int gridIndex = gi;
@@ -2235,7 +2205,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
                     mindustry.gen.Building b = all.get(bi);
                     if(b == null || b.team != team) continue;
                     if(b.tile == null) continue;
-                    if(!isBuildingVisible(b, checkFog)) continue;
                     b.tile.getLinkedTiles(t -> {
                         int idx = t.x + t.y * w;
                         if(idx >= 0 && idx < tileCount) ownerPower[idx] = gridIndex;
@@ -2257,7 +2226,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
                 if(b == null || b.team == null) continue;
                 if(b.power != null) continue;
                 if(b.tile == null) continue;
-                if(!isBuildingVisible(b, checkFog)) continue;
                 nonPower.add(b);
             }
 

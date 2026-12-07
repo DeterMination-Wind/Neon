@@ -479,20 +479,8 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
         rightPane.setScrollingDisabled(true, false);
 
         dialog.cont.table(root -> {
-            float availW = prefWidth();
-            float sceneH = sceneHeight();
-            if(availW < 760f){
-                float topH = Math.max(150f, Math.min(220f, sceneH * 0.28f));
-                float bottomH = Math.max(240f, sceneH * 0.48f);
-                root.add(leftPane).width(availW).height(topH).padBottom(8f).row();
-                root.add(rightPane).width(availW).growY().minHeight(bottomH);
-            }else{
-                float leftW = Math.min(260f, Math.max(200f, availW * 0.30f));
-                float rightW = Math.max(320f, availW - leftW - 12f);
-                float minH = Math.min(430f, Math.max(260f, sceneH * 0.65f));
-                root.add(leftPane).width(leftW).growY().minHeight(minH).padRight(8f);
-                root.add(rightPane).width(rightW).growY().minHeight(minH);
-            }
+            root.add(leftPane).width(260f).growY().minHeight(430f).padRight(8f);
+            root.add(rightPane).width(Math.max(520f, prefWidth() - 280f)).growY().minHeight(430f);
         }).grow();
 
         dialog.show();
@@ -988,20 +976,8 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
         rightPane.setScrollingDisabled(true, false);
 
         dialog.cont.table(root -> {
-            float availW = prefWidth();
-            float sceneH = sceneHeight();
-            if(availW < 760f){
-                float topH = Math.max(150f, Math.min(220f, sceneH * 0.28f));
-                float bottomH = Math.max(240f, sceneH * 0.48f);
-                root.add(leftPane).width(availW).height(topH).padBottom(8f).row();
-                root.add(rightPane).width(availW).growY().minHeight(bottomH);
-            }else{
-                float leftW = Math.min(280f, Math.max(200f, availW * 0.32f));
-                float rightW = Math.max(320f, availW - leftW - 12f);
-                float minH = Math.min(430f, Math.max(260f, sceneH * 0.65f));
-                root.add(leftPane).width(leftW).growY().minHeight(minH).padRight(8f);
-                root.add(rightPane).width(rightW).growY().minHeight(minH);
-            }
+            root.add(leftPane).width(280f).growY().minHeight(430f).padRight(8f);
+            root.add(rightPane).width(Math.max(520f, prefWidth() - 300f)).growY().minHeight(430f);
         }).grow();
 
         dialog.show();
@@ -1326,6 +1302,7 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
+            float width = prefWidth();
             table.row();
             table.table(Styles.black3, t -> {
                 t.left().margin(8f);
@@ -1333,9 +1310,9 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
                     t.image(icon).size(18f).padRight(6f);
                 }
                 t.add(title).color(Pal.accent).left().growX().minWidth(0f).wrap();
-            }).growX().minWidth(0f).padTop(10f).padBottom(5f).left();
+            }).width(width).padTop(10f).padBottom(5f).left();
             table.row();
-            table.image(Tex.whiteui).color(Pal.accent).height(3f).growX().minWidth(0f).padBottom(10f).left();
+            table.image(Tex.whiteui).color(Pal.accent).height(3f).width(width).padBottom(10f).left();
             table.row();
         }
     }
@@ -1350,29 +1327,18 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            boolean narrow = isNarrowSettingsLayout();
+            float prefWidth = prefWidth();
             table.table(Tex.button, t -> {
                 t.left().margin(10f);
 
                 t.image(mindustry.gen.Icon.settings).size(20f).padRight(8f);
                 t.add(title).left().growX().minWidth(0f).wrap();
-                t.label(() -> radialMenu.value.key.toString()).color(Pal.accent).padLeft(8f);
-                if(narrow){
-                    t.row();
-                    t.button("@rbm.setting.opencontrols", Styles.flatt, () -> ui.controls.show())
-                        .colspan(3)
-                        .growX()
-                        .minWidth(0f)
-                        .height(40f)
-                        .padTop(6f);
-                }else{
-                    t.button("@rbm.setting.opencontrols", Styles.flatt, () -> ui.controls.show())
-                        .minWidth(130f)
-                        .maxWidth(190f)
-                        .height(40f)
-                        .padLeft(10f);
-                }
-            }).growX().minWidth(0f).padTop(6f);
+                t.label(() -> radialMenu.value.key.toString()).color(Pal.accent).padLeft(10f);
+                t.button("@rbm.setting.opencontrols", Styles.flatt, () -> ui.controls.show())
+                    .width(190f)
+                    .height(40f)
+                    .padLeft(10f);
+            }).width(prefWidth).padTop(6f);
             table.row();
         }
     }
@@ -1385,33 +1351,22 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            boolean narrow = isNarrowSettingsLayout();
+            float prefWidth = prefWidth();
             table.table(Tex.button, t -> {
                 t.left().margin(10f);
 
                 t.image(mindustry.gen.Icon.refresh).size(20f).padRight(8f);
                 t.add(title).left().growX().minWidth(0f).wrap();
-                t.label(() -> toggleSlotGroup.value.key.toString()).color(Pal.accent).padLeft(8f);
+                t.label(() -> toggleSlotGroup.value.key.toString()).color(Pal.accent).padLeft(10f);
                 t.label(() -> {
                     int g = Mathf.clamp(Core.settings.getInt(keyToggleSlotGroupState, 0), 0, 1);
                     return Core.bundle.get(g == 0 ? "rbm.slotgroup.a" : "rbm.slotgroup.b");
-                }).color(Pal.accent).padLeft(6f);
-                if(narrow){
-                    t.row();
-                    t.button("@rbm.setting.opencontrols", Styles.flatt, () -> ui.controls.show())
-                        .colspan(4)
-                        .growX()
-                        .minWidth(0f)
-                        .height(40f)
-                        .padTop(6f);
-                }else{
-                    t.button("@rbm.setting.opencontrols", Styles.flatt, () -> ui.controls.show())
-                        .minWidth(130f)
-                        .maxWidth(190f)
-                        .height(40f)
-                        .padLeft(10f);
-                }
-            }).growX().minWidth(0f).padTop(6f);
+                }).color(Pal.accent).padLeft(8f);
+                t.button("@rbm.setting.opencontrols", Styles.flatt, () -> ui.controls.show())
+                    .width(190f)
+                    .height(40f)
+                    .padLeft(10f);
+            }).width(prefWidth).padTop(6f);
             table.row();
         }
     }
@@ -1427,38 +1382,24 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            boolean narrow = isNarrowSettingsLayout();
+            float prefWidth = prefWidth();
             table.table(Tex.button, t -> {
                 t.left().margin(10f);
 
                 t.image(mindustry.gen.Icon.list).size(20f).padRight(8f);
                 t.add(title).left().growX().minWidth(0f).wrap();
                 t.label(() -> Core.bundle.format("rbm.wheels.count", mod.wheelProfiles().size)).color(Pal.accent).padLeft(8f);
-                if(narrow){
-                    t.row();
-                    t.table(btns -> {
-                        btns.left();
-                        btns.button("@rbm.wheels.open", Styles.flatt, mod::showWheelProfilesDialog)
-                            .growX().minWidth(0f).height(40f);
-                        TextButton advanced = btns.button("@setting.rbm-advanced.name", Styles.flatt, mod::showAdvancedDialog)
-                            .growX().minWidth(0f).height(40f).padLeft(8f).get();
-                        advanced.update(() -> advanced.setDisabled(!Core.settings.getBool(keyProMode, false)));
-                    }).colspan(3).growX().minWidth(0f).padTop(6f);
-                }else{
-                    t.button("@rbm.wheels.open", Styles.flatt, mod::showWheelProfilesDialog)
-                        .minWidth(110f)
-                        .maxWidth(150f)
-                        .height(40f)
-                        .padLeft(10f);
-                    TextButton advanced = t.button("@setting.rbm-advanced.name", Styles.flatt, mod::showAdvancedDialog)
-                        .minWidth(110f)
-                        .maxWidth(150f)
-                        .height(40f)
-                        .padLeft(8f)
-                        .get();
-                    advanced.update(() -> advanced.setDisabled(!Core.settings.getBool(keyProMode, false)));
-                }
-            }).growX().minWidth(0f).padTop(6f);
+                t.button("@rbm.wheels.open", Styles.flatt, mod::showWheelProfilesDialog)
+                    .width(150f)
+                    .height(40f)
+                    .padLeft(10f);
+                TextButton advanced = t.button("@setting.rbm-advanced.name", Styles.flatt, mod::showAdvancedDialog)
+                    .width(150f)
+                    .height(40f)
+                    .padLeft(8f)
+                    .get();
+                advanced.update(() -> advanced.setDisabled(!Core.settings.getBool(keyProMode, false)));
+            }).width(prefWidth).padTop(6f);
             table.row();
         }
     }
@@ -1474,29 +1415,18 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            boolean narrow = isNarrowSettingsLayout();
+            float prefWidth = prefWidth();
             table.table(Tex.button, t -> {
                 t.left().margin(10f);
 
                 t.image(mindustry.gen.Icon.logic).size(20f).padRight(8f);
                 t.add(title).left().growX().minWidth(0f).wrap();
                 t.label(() -> Core.bundle.format("rbm.rulegroups.count", mod.ruleSlotGroups().size)).color(Pal.accent).padLeft(8f);
-                if(narrow){
-                    t.row();
-                    t.button("@rbm.rulegroups.open", Styles.flatt, mod::showRuleSlotGroupsDialog)
-                        .colspan(3)
-                        .growX()
-                        .minWidth(0f)
-                        .height(40f)
-                        .padTop(6f);
-                }else{
-                    t.button("@rbm.rulegroups.open", Styles.flatt, mod::showRuleSlotGroupsDialog)
-                        .minWidth(130f)
-                        .maxWidth(190f)
-                        .height(40f)
-                        .padLeft(10f);
-                }
-            }).growX().minWidth(0f).padTop(6f);
+                t.button("@rbm.rulegroups.open", Styles.flatt, mod::showRuleSlotGroupsDialog)
+                    .width(190f)
+                    .height(40f)
+                    .padLeft(10f);
+            }).width(prefWidth).padTop(6f);
             table.row();
         }
     }
@@ -1512,28 +1442,17 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            boolean narrow = isNarrowSettingsLayout();
+            float prefWidth = prefWidth();
             table.table(Tex.button, t -> {
                 t.left().margin(10f);
 
                 t.image(mindustry.gen.Icon.list).size(20f).padRight(8f);
                 t.add(title).left().growX().minWidth(0f).wrap();
-                if(narrow){
-                    t.row();
-                    t.button("@rbm.slotgroups.open", Styles.flatt, mod::showSlotGroupsDialog)
-                        .colspan(2)
-                        .growX()
-                        .minWidth(0f)
-                        .height(40f)
-                        .padTop(6f);
-                }else{
-                    t.button("@rbm.slotgroups.open", Styles.flatt, mod::showSlotGroupsDialog)
-                        .minWidth(130f)
-                        .maxWidth(190f)
-                        .height(40f)
-                        .padLeft(10f);
-                }
-            }).growX().minWidth(0f).padTop(6f);
+                t.button("@rbm.slotgroups.open", Styles.flatt, mod::showSlotGroupsDialog)
+                    .width(190f)
+                    .height(40f)
+                    .padLeft(10f);
+            }).width(prefWidth).padTop(6f);
             table.row();
         }
     }
@@ -1553,21 +1472,16 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            boolean narrow = isNarrowSettingsLayout();
+            float prefWidth = prefWidth();
             table.table(Tex.button, t -> {
-                t.left().margin(10f);
-
-                if(narrow){
-                    t.add(title).colspan(2).left().growX().minWidth(0f).wrap().padBottom(4f);
-                    t.row();
-                }else{
-                    t.add(title).minWidth(110f).maxWidth(160f).left().wrap();
-                }
-                t.table(info -> {
-                    info.left();
-
-                    Image icon = info.image(Tex.clear).size(32f).padRight(8f).get();
-                    icon.setScaling(Scaling.fit);
+                 t.left().margin(10f);
+  
+                 t.add(title).width(160f).left().wrap();
+                 t.table(info -> {
+                     info.left();
+  
+                     Image icon = info.image(Tex.clear).size(32f).padRight(8f).get();
+                     icon.setScaling(Scaling.fit);
 
                     info.labelWrap(() -> {
                         Block block = slotBlock(prefix, slot);
@@ -1585,8 +1499,8 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
 
                 t.button("@rbm.setting.set", Styles.flatt, () -> showBlockSelectDialog(block -> {
                     Core.settings.put(name, block == null ? "" : block.name);
-                })).minWidth(96f).maxWidth(140f).height(40f).padLeft(8f);
-            }).growX().minWidth(0f).padTop(6f);
+                })).width(140f).height(40f).padLeft(8f);
+            }).width(prefWidth).padTop(6f);
             table.row();
         }
     }
@@ -1639,7 +1553,7 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
                 t.table(row -> {
                     row.left();
                     row.add(preview).size(22f).padRight(8f);
-                    row.add(field).minWidth(0f).growX().maxWidth(320f);
+                    row.add(field).minWidth(160f).growX().maxWidth(320f);
                 }).growX().fillX().minWidth(0f).padTop(6f);
                 t.row();
 
@@ -1651,15 +1565,15 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
                         if(hex.length() > 6) hex = hex.substring(0, 6);
                         Core.settings.put(keyHudColor, normalizeHex(hex));
                         preview.setColor(readHudColor());
-                    })).growX().minWidth(0f).maxWidth(180f).height(40f);
+                    })).minWidth(140f).height(40f);
 
                     btns.button("@rbm.color.reset", Styles.flatt, () -> {
                         Core.settings.put(keyHudColor, defaultHudColorHex());
                         field.setText(Core.settings.getString(keyHudColor, defaultHudColorHex()));
                         preview.setColor(readHudColor());
-                    }).growX().minWidth(0f).maxWidth(180f).height(40f).padLeft(8f);
+                    }).minWidth(140f).height(40f).padLeft(8f);
                 }).growX().fillX().minWidth(0f).padTop(6f);
-            }).growX().minWidth(0f).padTop(6f).get();
+            }).width(prefWidth()).padTop(6f).get();
             addDesc(root);
             table.row();
         }
@@ -1690,13 +1604,14 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
             boolean startOpen = Core.settings.getBool(openKey, true);
             final boolean[] open = {startOpen};
 
+            float width = prefWidth();
             final Image[] arrow = {null};
             Table header = table.table(Tex.button, t -> {
                 t.left().margin(10f);
                 if(icon != null) t.image(icon).size(18f).padRight(6f);
                 t.add(titleText).color(Pal.accent).left().growX().minWidth(0f).wrap();
                 arrow[0] = t.image(startOpen ? mindustry.gen.Icon.downOpen : mindustry.gen.Icon.rightOpen).size(18f).padLeft(6f).get();
-            }).growX().minWidth(0f).padTop(10f).get();
+            }).width(width).padTop(10f).get();
             table.row();
 
             SettingsMenuDialog.SettingsTable inner = new SettingsMenuDialog.SettingsTable();
@@ -1709,7 +1624,7 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
             table.table(Tex.button, t -> {
                 t.left().top().margin(10f);
                 t.add(collapser).growX().minWidth(0f);
-            }).growX().minWidth(0f).padTop(6f);
+            }).width(width).padTop(6f);
             table.row();
 
             Runnable toggle = () -> {
@@ -3355,22 +3270,8 @@ public class RadialBuildMenuMod extends mindustry.mod.Mod{
     }
 
     static float prefWidth(){
-        float sceneW = Core.scene != null && Core.scene.getWidth() > 0f
-            ? Core.scene.getWidth()
-            : (Core.graphics != null ? Core.graphics.getWidth() : 960f);
-        return Math.min(sceneW * 0.92f, 920f);
-    }
-
-    static float sceneHeight(){
-        if(Core.scene != null && Core.scene.getHeight() > 0f) return Core.scene.getHeight();
-        return Core.graphics != null ? Core.graphics.getHeight() : 640f;
-    }
-
-    static boolean isNarrowSettingsLayout(){
-        float sceneW = Core.scene != null && Core.scene.getWidth() > 0f
-            ? Core.scene.getWidth()
-            : (Core.graphics != null ? Core.graphics.getWidth() : 960f);
-        return sceneW < 640f;
+        // slightly wider so long texts don't get clipped in settings dialogs
+        return Math.min(Core.graphics.getWidth() / 1.02f, 980f);
     }
     // WideSliderSetting extracted into `RbmSettingsExtracted`.
 

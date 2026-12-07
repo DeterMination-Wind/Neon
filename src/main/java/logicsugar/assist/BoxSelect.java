@@ -1113,8 +1113,6 @@ public class BoxSelect{
     }
 
     private static void resetState(LCanvas canvas){
-        cardShapeCache.clear();
-        reportedDragNotes.clear();
         if(canvas != null){
             clearDraggingField(canvas);
             // 兜底恢复紧凑布局（若拖动中对话框被关闭等场景）

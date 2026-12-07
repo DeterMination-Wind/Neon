@@ -166,8 +166,8 @@ public class BetterMiniMapFeature {
         table.sliderPref(keyIconAlpha, 90, 10, 100, 5, i -> i + "%");
         table.sliderPref(keyIconBgAlpha, 35, 0, 100, 5, i -> i + "%");
         if (!BetterMiniMapMod.bekBundled) {
-            table.checkPref(GithubUpdateCheck.enabledKey(), true);
-            table.checkPref(GithubUpdateCheck.showDialogKey(), true);
+            if (!betterminimap.BetterMiniMapMod.bekBundled) table.checkPref(GithubUpdateCheck.enabledKey(), true);
+            if (!betterminimap.BetterMiniMapMod.bekBundled) table.checkPref(GithubUpdateCheck.showDialogKey(), true);
         }
 
         table.pref(new SettingsMenuDialog.SettingsTable.Setting("mmplus-units-filter") {

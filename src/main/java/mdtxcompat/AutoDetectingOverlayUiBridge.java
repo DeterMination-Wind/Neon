@@ -1,7 +1,6 @@
 package mdtxcompat;
 
 import arc.func.Prov;
-import arc.scene.Element;
 import arc.scene.ui.layout.Table;
 
 /** Probes for MindustryX once, then locks the delegate: external X bridge if resolvable, embedded Neon overlay otherwise. */
@@ -14,8 +13,8 @@ final class AutoDetectingOverlayUiBridge implements OverlayUiBridge {
      * tell a real MindustryX apart from the bundled copy; see
      * {@link OverlayUiBridge#setBundledOverlayActive}.
      */
-    private static boolean bundledOverlayActive = true;
-    private OverlayUiBridge lockedDelegate;
+    private static volatile boolean bundledOverlayActive = true;
+    private volatile OverlayUiBridge lockedDelegate;
 
     static void setBundledOverlayActive(boolean active){
         bundledOverlayActive = active;
@@ -42,9 +41,14 @@ final class AutoDetectingOverlayUiBridge implements OverlayUiBridge {
         OverlayUiBridge current = lockedDelegate;
         if (current != null) return current;
 
-        current = probeDelegate();
-        lockedDelegate = current;
-        return current;
+        synchronized (this) {
+            current = lockedDelegate;
+            if (current == null) {
+                current = probeDelegate();
+                lockedDelegate = current;
+            }
+            return current;
+        }
     }
 
     private OverlayUiBridge probeDelegate() {

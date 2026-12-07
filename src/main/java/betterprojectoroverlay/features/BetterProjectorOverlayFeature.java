@@ -174,8 +174,8 @@ public class BetterProjectorOverlayFeature {
         table.sliderPref(keyPreviewTextScale, 125, 60, 260, 5, i -> i + "%");
         table.sliderPref(keyPreviewTextAlpha, 100, 20, 100, 5, i -> i + "%");
         if (!BetterProjectorOverlayMod.bekBundled) {
-            table.checkPref(GithubUpdateCheck.enabledKey(), true);
-            table.checkPref(GithubUpdateCheck.showDialogKey(), true);
+            if (!betterprojectoroverlay.BetterProjectorOverlayMod.bekBundled) table.checkPref(GithubUpdateCheck.enabledKey(), true);
+            if (!betterprojectoroverlay.BetterProjectorOverlayMod.bekBundled) table.checkPref(GithubUpdateCheck.showDialogKey(), true);
         }
 
         refreshSettings();

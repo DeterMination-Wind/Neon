@@ -63,8 +63,8 @@ public class PolyAiFeature {
         table.checkPref(keyEnabled, false);
         table.checkPref(keyMutexWithX, true);
         if (!BetterPolyAiMod.bekBundled) {
-            table.checkPref(GithubUpdateCheck.enabledKey(), true);
-            table.checkPref(GithubUpdateCheck.showDialogKey(), true);
+            if (!betterpolyai.BetterPolyAiMod.bekBundled) table.checkPref(GithubUpdateCheck.enabledKey(), true);
+            if (!betterpolyai.BetterPolyAiMod.bekBundled) table.checkPref(GithubUpdateCheck.showDialogKey(), true);
         }
         refreshSettings();
     }

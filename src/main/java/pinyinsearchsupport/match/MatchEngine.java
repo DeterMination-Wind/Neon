@@ -7,6 +7,13 @@ public final class MatchEngine{
     private static final int MAX_WALK_TOKENS = 256;
     private static final int MAX_WALK_STEPS = 4096;
 
+    // Bit flags packed into consumeExpanded return value:
+    // bits [2..31]: queryCharsConsumed
+    // bit 0: fullReadingMatched
+    // bit 1: consumedExtraTrailingG (allows non-greedy fallback of queryCharsConsumed - 1)
+    private static final int FLAG_FULL_READING = 1;
+    private static final int FLAG_EXTRA_TRAILING_G = 2;
+
     private MatchEngine(){}
 
     public static boolean accepts(String rawText, String query, MatchOptions opts){
@@ -110,13 +117,21 @@ public final class MatchEngine{
             String reading = cands[c];
             if(reading == null || reading.isEmpty()) continue;
 
-            // Match full reading or prefix of reading (returns packed query-eaten + full-match bit).
+            // Match full reading or prefix of reading.
             int match = consumeExpanded(q, qi, reading, opts.fuzzy);
             if(match > 0){
-                int queryEaten = match >>> 1;
-                boolean fullReading = (match & 1) != 0;
+                int queryEaten = match >>> 2;
+                boolean fullReading = (match & FLAG_FULL_READING) != 0;
+                boolean extraG = (match & FLAG_EXTRA_TRAILING_G) != 0;
                 if(qi + queryEaten >= qLen) return true;
                 if(fullReading){
+                    // Try exact consumption first when an extra trailing 'g' was speculatively
+                    // absorbed (e.g. "单滚" + "shangun": "shan" + "gun" must not steal 'g' from "gun").
+                    if(extraG && queryEaten > 1){
+                        if(tryFrom(tokens, tokenLimit, ti + 1, q, qi + queryEaten - 1, opts, failed, steps)){
+                            return true;
+                        }
+                    }
                     if(tryFrom(tokens, tokenLimit, ti + 1, q, qi + queryEaten, opts, failed, steps)){
                         return true;
                     }
@@ -141,7 +156,7 @@ public final class MatchEngine{
 
     /**
      * Matches `reading` against `q` starting at `qi`.
-     * Returns 0 if no match. Otherwise returns `(queryCharsConsumed << 1) | (fullReadingMatched ? 1 : 0)`.
+     * Returns 0 if no match. Otherwise returns `(queryCharsConsumed << 2) | flags`.
      * Fuzzy rules:
      * - z/c/s <-> zh/ch/sh at syllable initial
      * - trailing 'g' after 'n' (ang/eng/ing/iang/uang) may be omitted in query or added in query
@@ -186,15 +201,17 @@ public final class MatchEngine{
         }
 
         // Fuzzy: reading ended with 'n' (an/en/in) and query typed extra 'g' (e.g. fang -> fan)
+        boolean extraTrailingG = false;
         if(fuzzy && rp == rLen && qp < qLen && q.charAt(qp) == 'g' && rLen > 0 && reading.charAt(rLen - 1) == 'n'){
             qp++;
+            extraTrailingG = true;
         }
 
         int queryConsumed = qp - qi;
         if(queryConsumed <= 0) return 0;
 
-        boolean fullReading = rp >= rLen;
-        return (queryConsumed << 1) | (fullReading ? 1 : 0);
+        int flags = (rp >= rLen ? FLAG_FULL_READING : 0) | (extraTrailingG ? FLAG_EXTRA_TRAILING_G : 0);
+        return (queryConsumed << 2) | flags;
     }
 
     private static boolean isFlatRetroflex(char c){

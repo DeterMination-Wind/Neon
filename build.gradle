@@ -125,11 +125,20 @@ tasks.register("androidHostInterfaceDefaultMethodTest", JavaExec){
     args(sourceSets.main.output.classesDirs.files.collect{ it.absolutePath })
 }
 
+tasks.register("neonPropertyTest", JavaExec){
+    group = "verification"
+    description = "Runs the Neon property-based regression test suite."
+    dependsOn tasks.named("testClasses")
+    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
+    mainClass.set("bektools.NeonPropertyTests")
+}
+
 tasks.named("test").configure{
     dependsOn tasks.named("dataImagePackerCompatTest")
     dependsOn tasks.named("pinyinScopeContextTest")
     dependsOn tasks.named("versionUtilTest")
     dependsOn tasks.named("androidHostInterfaceDefaultMethodTest")
+    dependsOn tasks.named("neonPropertyTest")
 }
 
 jar{

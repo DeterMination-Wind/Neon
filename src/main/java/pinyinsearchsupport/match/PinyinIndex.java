@@ -18,6 +18,12 @@ public final class PinyinIndex{
     static final int MAX_INDEX_CODE_POINTS = 512;
     private static final int MAX_PINYIN4J_ERRORS = 8;
 
+    private static final int BMP_CJK_MIN = 0x3400;
+    private static final int BMP_CJK_MAX = 0x9FFF;
+    private static final String[] EMPTY_TOKEN = new String[0];
+    private static final String[] NO_PINYIN_SENTINEL = new String[0];
+    private static final String[][] BMP_CJK_CACHE = new String[BMP_CJK_MAX - BMP_CJK_MIN + 1][];
+
     private static final HanyuPinyinOutputFormat format = new HanyuPinyinOutputFormat();
     private static final Map<String, Profile> cache = new LinkedHashMap<String, Profile>(256, 0.75f, true){
         @Override
@@ -116,7 +122,7 @@ public final class PinyinIndex{
             i += charCount;
 
             if(Character.isISOControl(cp)){
-                tokenList.add(new String[0]);
+                tokenList.add(EMPTY_TOKEN);
                 continue;
             }
 
@@ -124,7 +130,7 @@ public final class PinyinIndex{
                 char c = (char)cp;
                 // Skip unpaired surrogates safely.
                 if(Character.isSurrogate(c)){
-                    tokenList.add(new String[0]);
+                    tokenList.add(EMPTY_TOKEN);
                     continue;
                 }
                 char lowerChar = Character.toLowerCase(c);
@@ -148,7 +154,7 @@ public final class PinyinIndex{
                     primaryBuf.append(lowerChar);
                     initialsBuf.append(lowerChar);
                 }else{
-                    tokenList.add(new String[0]);
+                    tokenList.add(EMPTY_TOKEN);
                 }
             }else{
                 int lowerCp = Character.toLowerCase(cp);
@@ -159,7 +165,7 @@ public final class PinyinIndex{
                     primaryBuf.append(s);
                     initialsBuf.append(s);
                 }else{
-                    tokenList.add(new String[0]);
+                    tokenList.add(EMPTY_TOKEN);
                 }
             }
         }
@@ -170,10 +176,20 @@ public final class PinyinIndex{
 
     private static String[] lookupPinyin(char c){
         if(pinyin4jUnavailable) return null;
+        int cacheIdx = c - BMP_CJK_MIN;
+        if(cacheIdx >= 0 && cacheIdx < BMP_CJK_CACHE.length){
+            String[] cached = BMP_CJK_CACHE[cacheIdx];
+            if(cached != null){
+                return cached == NO_PINYIN_SENTINEL ? null : cached;
+            }
+        }
         try{
             String[] arr = PinyinHelper.toHanyuPinyinStringArray(c, format);
-            if(arr == null || arr.length == 0) return null;
-            return dedupe(arr);
+            String[] result = (arr == null || arr.length == 0) ? null : dedupe(arr);
+            if(cacheIdx >= 0 && cacheIdx < BMP_CJK_CACHE.length){
+                BMP_CJK_CACHE[cacheIdx] = result == null ? NO_PINYIN_SENTINEL : result;
+            }
+            return result;
         }catch(LinkageError err){
             pinyin4jUnavailable = true;
             Log.warn("[PinyinSearchSupport] pinyin4j linkage unavailable, degrading to raw matching: @", err.getMessage());
@@ -191,6 +207,12 @@ public final class PinyinIndex{
     }
 
     private static String[] dedupe(String[] arr){
+        if(arr.length == 1){
+            String s = arr[0];
+            if(s == null || s.isEmpty()) return null;
+            String clean = stripTrailingDigits(s);
+            return clean.isEmpty() ? null : new String[]{clean};
+        }
         LinkedHashSet<String> seen = new LinkedHashSet<String>(arr.length);
         for(int i = 0; i < arr.length; i++){
             String s = arr[i];

@@ -23,8 +23,8 @@ public class BetterMapEditorMod extends Mod {
 
         Events.on(EventType.ClientLoadEvent.class, e -> {
             if (!bekBundled) {
-                GithubUpdateCheck.applyDefaults();
-                GithubUpdateCheck.checkOnce();
+                if (!bekBundled) GithubUpdateCheck.applyDefaults();
+                if (!bekBundled) GithubUpdateCheck.checkOnce();
             }
 
             if (settingsAdded || ui == null || ui.settings == null) return;
@@ -32,8 +32,8 @@ public class BetterMapEditorMod extends Mod {
             if (bekBundled) return;
 
             ui.settings.addCategory("@settings.bettermapeditor", Icon.map, table -> {
-                table.checkPref(GithubUpdateCheck.enabledKey(), true);
-                table.checkPref(GithubUpdateCheck.showDialogKey(), true);
+                if (!bekBundled) table.checkPref(GithubUpdateCheck.enabledKey(), true);
+                if (!bekBundled) table.checkPref(GithubUpdateCheck.showDialogKey(), true);
             });
         });
     }

@@ -11,9 +11,18 @@ public final class LegacyMindustryXGuard {
     public static final String MINIMUM_VERSION = "2026.04.03.B439";
     private static final String BUNDLE_KEY_LEGACY_MDTX = "bektools.guard.legacy-mdtx";
     private static final String[] MINDUSTRYX_MARKER_CLASSES = {"mindustryX.VarsX", "mindustryX.loader.Main"};
-    private static volatile ClassLoader cachedCoreLoader;
-    private static volatile boolean cachedRuntimeResolved;
-    private static volatile boolean cachedMindustryXRuntime;
+
+    private static final class RuntimeCache {
+        final ClassLoader coreLoader;
+        final boolean isMindustryX;
+
+        RuntimeCache(ClassLoader coreLoader, boolean isMindustryX) {
+            this.coreLoader = coreLoader;
+            this.isMindustryX = isMindustryX;
+        }
+    }
+
+    private static volatile RuntimeCache runtimeCache;
 
     private LegacyMindustryXGuard() {
     }
@@ -25,13 +34,12 @@ public final class LegacyMindustryXGuard {
      */
     public static boolean isMindustryXRuntime() {
         ClassLoader core = Vars.class.getClassLoader();
-        if (cachedRuntimeResolved && cachedCoreLoader == core) {
-            return cachedMindustryXRuntime;
+        RuntimeCache cached = runtimeCache;
+        if (cached != null && cached.coreLoader == core) {
+            return cached.isMindustryX;
         }
         boolean detected = hasMindustryXMarker(core);
-        cachedCoreLoader = core;
-        cachedMindustryXRuntime = detected;
-        cachedRuntimeResolved = true;
+        runtimeCache = new RuntimeCache(core, detected);
         return detected;
     }
 

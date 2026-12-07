@@ -547,7 +547,8 @@ def suppress_bundled_update_controls(java_src: str) -> str:
             newline = "\n"
 
         stripped = bare.strip()
-        already_guarded = stripped.startswith("if(!bekBundled)") or stripped.startswith("if (!bekBundled)")
+        check_index = stripped.find("GithubUpdateCheck.")
+        already_guarded = check_index > 0 and "bekBundled" in stripped[:check_index]
         is_update_call = stripped in ("GithubUpdateCheck.applyDefaults();", "GithubUpdateCheck.checkOnce();")
         is_update_setting = (
             "GithubUpdateCheck." in stripped
@@ -562,6 +563,104 @@ def suppress_bundled_update_controls(java_src: str) -> str:
             out.append(line)
 
     return "".join(out)
+
+
+# Standalone GitHub update checkers are folded into a 10-line stub inside Neon:
+# ModUpdaterMod supersedes them, and nine duplicated copies costs a lot of DEX methods.
+# Keys are the ones the sub-mod settings used before folding; they stay stable so a re-sync
+# does not churn the stub, but every consumer is guarded by bekBundled and never runs here.
+BUNDLED_UPDATE_CHECK_KEYS: Dict[str, Tuple[str, str]] = {
+    "bme": ("bme-update-check", "bme-update-dialog"),
+    "bmm": ("mmplus-update-check", "mmplus-update-dialog"),
+    "bpa": ("bpa-update-check", "bpa-update-dialog"),
+    "bpo": ("bpo-update-check", "bpo-update-dialog"),
+    "pss": ("pss-update-check", "pss-update-dialog"),
+    "pgmm": ("pgmm-update-check", "pgmm-update-dialog"),
+    "rbm": ("rbm-update-check", "rbm-update-dialog"),
+    "spdb": ("spdb-update-check", "spdb-update-dialog"),
+    "sp": ("sp-update-check", "sp-update-dialog"),
+}
+
+UPDATE_CHECK_FILE = "GithubUpdateCheck.java"
+
+
+def _resolve_key_expr(java_src: str, expr: str, fallback: str) -> str:
+    expr = expr.strip()
+    if len(expr) >= 2 and expr.startswith('"') and expr.endswith('"'):
+        return expr[1:-1]
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", expr):
+        const = re.search(r"String\s+" + re.escape(expr) + r"\s*=\s*([^;]+);", java_src)
+        if const:
+            value = const.group(1).strip()
+            if len(value) >= 2 and value.startswith('"') and value.endswith('"'):
+                return value[1:-1]
+    return fallback
+
+
+def bundled_update_checker_stub(mod_id: str, java_src: str) -> str:
+    package = re.search(r"^\s*package\s+([\w.]+)\s*;", java_src, re.M)
+    package_name = package.group(1) if package else None
+    if package_name is None:
+        return java_src
+
+    fallback_enabled = f"{mod_id}-update-check"
+    fallback_dialog = f"{mod_id}-update-dialog"
+    enabled_expr = re.search(r"\benabledKey\(\)\s*\{\s*return\s+([^;]+);", java_src)
+    dialog_expr = re.search(r"\bshowDialogKey\(\)\s*\{\s*return\s+([^;]+);", java_src)
+    enabled_key = _resolve_key_expr(java_src, enabled_expr.group(1), fallback_enabled) if enabled_expr else fallback_enabled
+    dialog_key = _resolve_key_expr(java_src, dialog_expr.group(1), fallback_dialog) if dialog_expr else fallback_dialog
+    enabled_key, dialog_key = BUNDLED_UPDATE_CHECK_KEYS.get(mod_id, (enabled_key, dialog_key))
+
+    return (
+        f"package {package_name};\n"
+        "\n"
+        "/** Bundled in Neon: standalone GitHub update checking is superseded by ModUpdaterMod. */\n"
+        "public final class GithubUpdateCheck {\n"
+        "    private GithubUpdateCheck() {}\n"
+        "    public static void applyDefaults() {}\n"
+        "    public static void checkOnce() {}\n"
+        f'    public static String enabledKey() {{ return "{enabled_key}"; }}\n'
+        f'    public static String showDialogKey() {{ return "{dialog_key}"; }}\n'
+        "}\n"
+    )
+
+
+def assert_update_check_guard_invariant(mod: SubMod) -> None:
+    """Every GithubUpdateCheck reference outside its own stub must carry a bekBundled guard.
+
+    Mirrors NeonPropertyTests P12 so a future upstream shape fails here, with the file and
+    line, instead of only at gradle test time.
+    """
+    dirs: List[Path] = []
+    if mod.java_package_dir is not None:
+        dirs.append(mod.java_package_dir)
+    dirs += list(mod.extra_java_dirs)
+
+    problems: List[str] = []
+    for target_dir in dirs:
+        if not target_dir.exists():
+            continue
+        for path in sorted(target_dir.rglob("*.java")):
+            if path.name == UPDATE_CHECK_FILE:
+                continue
+            for number, line in enumerate(read_text(path).splitlines(), 1):
+                stripped = line.strip()
+                if (
+                    stripped.startswith("import ")
+                    or stripped.startswith("package ")
+                    or stripped.startswith("//")
+                    or stripped.startswith("*")
+                ):
+                    continue
+                if "GithubUpdateCheck." in stripped and "bekBundled" not in stripped:
+                    problems.append(f"{path}:{number} -> {stripped}")
+
+    if problems:
+        raise RuntimeError(
+            f"[{mod.id}] bundled update-check isolation assertions failed:\n"
+            + "\n".join(f"  - {problem}" for problem in problems)
+            + "\nGuard the call with bekBundled, or extend suppress_bundled_update_controls()."
+        )
 
 
 def inject_bek_hooks(mod_id: str, java_src: str) -> str:
@@ -1261,6 +1360,9 @@ def copy_java(mod: SubMod, repo_dir: Path) -> None:
                 text = inject_overlay_compat_hooks(mod.id, text, src_path.name)
             elif is_main_class:
                 text = inject_overlay_compat_hooks(mod.id, text, src_path.name)
+            text = suppress_bundled_update_controls(text)
+            if src_path.name == UPDATE_CHECK_FILE:
+                text = bundled_update_checker_stub(mod.id, text)
             write_text(dst_path, text)
 
 
@@ -1384,6 +1486,7 @@ def copy_sources(mod: SubMod, repo_dir: Path) -> None:
     copy_java(mod, repo_dir)
     copy_kotlin(mod, repo_dir)
     copy_extra_resources(mod, repo_dir)
+    assert_update_check_guard_invariant(mod)
 
 
 def main(argv: List[str]) -> int:

@@ -6,32 +6,26 @@
 
 ### 本次新增
 
-- **内置 LogicSugar 升级到 v6.4.0，添加积木界面新增自定义面板，支持按分类长按拖动排序、拖动让位与增删语句**
-- **积木模式与移动端补全直接接入代码视图补全引擎，共享完整符号目录与实时游戏语言包中文释义**
-
-### 本次改动
-
-- **高级流程控制分类恢复为统一的分类色系**
+- **内置 LogicSugar 升级到 v6.4.1，新增「回车接受自动补全」设置开关，关闭后仅使用 Tab 接受补全而回车保持正常换行**
 
 ### 本次修复
 
-- **修复移动端积木输入弹窗补全条不随已输入内容实时过滤以及完整输入后首候选消失的问题**
-- **修复补全存在匹配拆散单字符误匹配、连字符内容名被截断以及部分单位中文译名未遵循游戏语言包的问题**
-- **修复移动端自定义积木面板底部按钮图标与文字重叠以及补全栏触控滑动冲突的问题**
+- **补全了设置面板与区域标注界面的全部中英文翻译，不再显示原始键名**
+- **修复了工具栏、代码向导、颜色选择器与快捷键设置中多个按钮悬停时文字换行或跳动的问题**
+- **修复了代码视图中从下往上拖动选择文本时视图弹回底部的问题**
+- **修复了桌面端积木模式自动补全弹窗在高分屏下尺寸裁切与图层错位的问题**
+- **修复了代码视图与积木模式反复切换时 `for` 循环退化为 `while` 循环的问题**
 
 ## English
 
 ### Added
 
-- **Bundled LogicSugar is updated to v6.4.0, adding a Customize Palette dialog with long-press drag reordering, live gap displacement, and per-category add or remove**
-- **Block-mode and mobile autocomplete now directly share Code View's completion engine, full symbol catalog, and live game bundle glosses**
-
-### Changed
-
-- **Restored uniform category coloring for statements in the Advanced Flow Control category**
+- **Bundled LogicSugar is updated to v6.4.1, adding an "Enter accepts autocomplete" setting so Enter can stay a normal newline while Tab still accepts suggestions**
 
 ### Fixed
 
-- **Fixed mobile block input completions not filtering live as text is typed and the exact-match first candidate disappearing once typed in full**
-- **Fixed scattered single-character substring matches, truncated hyphenated content names, and unit glosses overriding the active game bundle**
-- **Fixed icon and label overlap on Customize Palette bottom buttons and touch scroll conflicts on the mobile autocomplete bar**
+- **Added missing Chinese and English translations across the settings panel and region mark UI so raw keys no longer appear**
+- **Fixed button label wrapping and layout jumping on hover across the code editor toolbar, code guide, color picker, and hotkey settings**
+- **Fixed upward drag text selection snapping the scroll position back to the bottom in Code View**
+- **Fixed desktop block-mode autocomplete popup clipping and layer misalignment on high-DPI displays**
+- **Fixed `for` loops degenerating into `while` loops when switching repeatedly between Code View and block mode**

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "generatedAtUtc": "2026-12-12T15:41:03Z",
+  "generatedAtUtc": "2026-12-12T16:08:41Z",
   "mods": {
     "pgmm": {
       "sourceKind": "git",
@@ -290,11 +290,11 @@
     },
     "ls": {
       "sourceKind": "git",
-      "syncedHead": "387c7b0eedc1390c1ba377ddab5879718c796109",
-      "workspaceHeadAtSync": "387c7b0eedc1390c1ba377ddab5879718c796109",
+      "syncedHead": "0a78a85ae5205d32b3695cbd5e8fcedc49911314",
+      "workspaceHeadAtSync": "0a78a85ae5205d32b3695cbd5e8fcedc49911314",
       "workspaceDirtyAtSync": false,
       "upstreamRef": "origin/main",
-      "upstreamHeadAtSync": "111d648ce6eb5fa3e13f000c0db953f8a9c284c4",
+      "upstreamHeadAtSync": "387c7b0eedc1390c1ba377ddab5879718c796109",
       "aheadOfUpstreamAtSync": 1,
       "behindUpstreamAtSync": 0,
       "repoUrl": null,

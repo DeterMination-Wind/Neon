@@ -237,6 +237,28 @@ public final class TsCompletionEngine{
         return type;
     }
 
+    /**
+     * Shared entry point for block-mode and mobile field dialogs so they reuse Code View's
+     * exact {@code @} symbol catalog (live content, localized names, built-ins, constants, sensors)
+     * and 5-tier fuzzy ranking without maintaining a separate table.
+     */
+    public static List<TsCompletionItem> completeAtSymbols(String prefix, int replaceStart, int maxResults){
+        String q = prefix == null ? "" : prefix;
+        TsCaretContext caret = new TsCaretContext(TsCaretContext.Mode.AT_SYMBOL, q, "", replaceStart, false);
+        List<TsCompletionItem> out = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        collectAtCompletions(caret, out, seen);
+        Collections.sort(out, new Comparator<TsCompletionItem>(){
+            @Override
+            public int compare(TsCompletionItem a, TsCompletionItem b){
+                int c = Integer.compare(b.score, a.score);
+                return c != 0 ? c : a.label.compareTo(b.label);
+            }
+        });
+        int limit = maxResults > 0 ? maxResults : MAX_RESULTS;
+        return out.size() > limit ? new ArrayList<>(out.subList(0, limit)) : out;
+    }
+
     private static void collectAtCompletions(TsCaretContext caret, List<TsCompletionItem> out, Set<String> seen){
         String q = caret.prefix;
         String qBare = q.startsWith("@") ? q.substring(1) : q;
@@ -460,30 +482,35 @@ public final class TsCompletionEngine{
     }
 
     /**
-     * 5-tier fuzzy match score:
-     * exact (1000) > case-insensitive exact (900) > prefix (700) > camelCase/word-boundary (450) > substring (250) > subsequence (100).
+     * Contiguous whole-text match score:
+     * exact (1000) > case-insensitive exact (900) > prefix (750/700) > word-boundary substring (450) > contiguous substring (250).
+     * Strips a shared leading '@' so "@oct" matches "@spiroct" and "@ir" matches "@air" as contiguous substrings,
+     * while rejecting non-contiguous scattered character matches (e.g. "@oct" will NOT match "@blockCount").
      * Returns -1 if not matched.
      */
     public static int fuzzyScore(String query, String candidate){
         if(candidate == null || candidate.isEmpty()) return -1;
         if(query == null || query.isEmpty()) return 10;
-        if(candidate.equals(query)) return 1000;
-        String ql = query.toLowerCase(Locale.ROOT);
-        String cl = candidate.toLowerCase(Locale.ROOT);
+        String q = query;
+        String c = candidate;
+        if(q.startsWith("@") && c.startsWith("@")){
+            q = q.substring(1);
+            c = c.substring(1);
+            if(q.isEmpty()) return 10;
+            if(c.isEmpty()) return -1;
+        }
+        if(c.equals(q)) return 1000;
+        String ql = q.toLowerCase(Locale.ROOT);
+        String cl = c.toLowerCase(Locale.ROOT);
         if(cl.equals(ql)) return 900;
-        if(candidate.startsWith(query)) return 750 - Math.min(200, candidate.length() - query.length());
-        if(cl.startsWith(ql)) return 700 - Math.min(200, candidate.length() - query.length());
+        if(c.startsWith(q)) return 750 - Math.min(200, c.length() - q.length());
+        if(cl.startsWith(ql)) return 700 - Math.min(200, c.length() - q.length());
         int sub = cl.indexOf(ql);
         if(sub >= 0){
-            boolean boundary = sub > 0 && (candidate.charAt(sub - 1) == '_' || candidate.charAt(sub - 1) == '-'
-                || Character.isUpperCase(candidate.charAt(sub)));
+            boolean boundary = sub > 0 && (c.charAt(sub - 1) == '_' || c.charAt(sub - 1) == '-'
+                || Character.isUpperCase(c.charAt(sub)));
             return (boundary ? 450 : 250) - Math.min(100, sub * 5);
         }
-        // Ordered subsequence match
-        int qi = 0;
-        for(int ci = 0; ci < cl.length() && qi < ql.length(); ci++){
-            if(cl.charAt(ci) == ql.charAt(qi)) qi++;
-        }
-        return qi == ql.length() ? 100 - Math.min(80, candidate.length() - query.length()) : -1;
+        return -1;
     }
 }

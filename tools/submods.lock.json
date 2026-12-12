@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "generatedAtUtc": "2026-12-12T10:56:51Z",
+  "generatedAtUtc": "2026-12-12T15:00:54Z",
   "mods": {
     "pgmm": {
       "sourceKind": "git",
@@ -290,16 +290,16 @@
     },
     "ls": {
       "sourceKind": "git",
-      "syncedHead": "814a199217fd7eecb297719e1190739db36fe0e9",
-      "workspaceHeadAtSync": "814a199217fd7eecb297719e1190739db36fe0e9",
+      "syncedHead": "111d648ce6eb5fa3e13f000c0db953f8a9c284c4",
+      "workspaceHeadAtSync": "111d648ce6eb5fa3e13f000c0db953f8a9c284c4",
       "workspaceDirtyAtSync": false,
       "upstreamRef": "origin/main",
-      "upstreamHeadAtSync": "814a199217fd7eecb297719e1190739db36fe0e9",
+      "upstreamHeadAtSync": "111d648ce6eb5fa3e13f000c0db953f8a9c284c4",
       "aheadOfUpstreamAtSync": 0,
       "behindUpstreamAtSync": 0,
       "repoUrl": null,
       "branch": null,
-      "localPath": "/working_dir/c_031aa83c23e96902/LogicSugar"
+      "localPath": "/tmp/LogicSugar"
     },
     "la": {
       "sourceKind": "git",

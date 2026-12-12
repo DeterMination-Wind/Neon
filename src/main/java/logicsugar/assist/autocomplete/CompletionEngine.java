@@ -5,6 +5,10 @@ import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.SugarConstants;
 import logicsugar.assist.expr.UnitIntrinsics;
+import arc.Core;
+import logicsugar.assist.ts.TsCompletionEngine;
+import logicsugar.assist.ts.TsCompletionItem;
+import logicsugar.assist.ts.TsZhGloss;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -38,7 +42,7 @@ import java.util.Set;
  * </ul>
  */
 public final class CompletionEngine{
-    private static final int MAX_RESULTS = 24;
+    private static final int MAX_RESULTS = TsCompletionEngine.MAX_RESULTS;
 
     private static final List<String> BUILTIN_VARS = Collections.unmodifiableList(Arrays.asList(
         "@unit", "@this", "@thisx", "@thisy", "@counter", "@links", "@ipt",
@@ -227,11 +231,39 @@ public final class CompletionEngine{
             }
         }
 
-        // 5. Built-in mlog variables (@unit, @this, ...)
-        for(String builtin : BUILTIN_VARS){
-            if(seen.add(builtin)){
-                addMatch(out, builtin, builtin, "mlog builtin", Kind.BUILTIN,
-                    ctx.replaceStart, 0, lowerPrefix, 620);
+        // 5. Built-in mlog literals & Code View's TsCompletionEngine for all @ symbols
+        // (live content, localized Chinese names, built-ins, @__ constants, LAccess sensors).
+        if(ctx.explicitAt){
+            boolean zhLocale = isChineseLocale();
+            List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
+            for(TsCompletionItem ti : tsItems){
+                if(!seen.add(ti.label)) continue;
+                Kind mappedKind = ti.kind == TsCompletionItem.Kind.SENSOR ? Kind.SENSOR
+                    : (ti.kind == TsCompletionItem.Kind.AT_VAR ? Kind.BUILTIN : Kind.CONSTANT);
+                String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
+                if(detail == null || detail.isEmpty()) detail = ti.detail;
+                out.add(new CompletionItem(ti.label, ti.insertText, detail, mappedKind,
+                    ctx.replaceStart, ti.cursorOffset, 600 + ti.score));
+            }
+        }else{
+            for(String builtin : BUILTIN_VARS){
+                if(seen.add(builtin)){
+                    addMatch(out, builtin, builtin, "mlog builtin", Kind.BUILTIN,
+                        ctx.replaceStart, 0, lowerPrefix, 620);
+                }
+            }
+            if(!lowerPrefix.isEmpty()){
+                boolean zhLocale = isChineseLocale();
+                List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
+                for(TsCompletionItem ti : tsItems){
+                    if(!seen.add(ti.label)) continue;
+                    Kind mappedKind = ti.kind == TsCompletionItem.Kind.SENSOR ? Kind.SENSOR
+                        : (ti.kind == TsCompletionItem.Kind.AT_VAR ? Kind.BUILTIN : Kind.CONSTANT);
+                    String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
+                    if(detail == null || detail.isEmpty()) detail = ti.detail;
+                    out.add(new CompletionItem(ti.label, ti.insertText, detail, mappedKind,
+                        ctx.replaceStart, ti.cursorOffset, 560 + ti.score));
+                }
             }
         }
 
@@ -293,26 +325,22 @@ public final class CompletionEngine{
                                  String lowerPrefix, int baseScore){
         int match = matchScore(label, lowerPrefix);
         if(match < 0) return;
-        // Do not suggest an exact single-symbol match that changes nothing
-        if(!lowerPrefix.isEmpty() && insertText.equals(lowerPrefix)) return;
         out.add(new CompletionItem(label, insertText, detail, kind, replaceStart, cursorOffset, baseScore + match));
     }
 
-    /**
-     * Scores {@code candidate} against {@code lowerPrefix}. Returns -1 when it does not match.
-     * Exact prefix > word/underscore boundary match > substring match.
-     */
+    private static boolean isChineseLocale(){
+        try{
+            if(Core.bundle != null && Core.bundle.getLocale() != null){
+                return "zh".equals(Core.bundle.getLocale().getLanguage());
+            }
+        }catch(Throwable ignored){
+        }
+        return false;
+    }
+
+    /** Delegates directly to Code View's {@link TsCompletionEngine#fuzzyScore} (5-tier fuzzy / subsequence match). */
     static int matchScore(String candidate, String lowerPrefix){
         if(lowerPrefix == null || lowerPrefix.isEmpty()) return 100;
-        String lower = candidate.toLowerCase(Locale.ROOT);
-        if(lower.startsWith(lowerPrefix)){
-            return 400 - Math.min(200, lower.length() - lowerPrefix.length());
-        }
-        int idx = lower.indexOf(lowerPrefix);
-        if(idx >= 0){
-            boolean boundary = idx > 0 && (lower.charAt(idx - 1) == '_' || lower.charAt(idx - 1) == '@');
-            return (boundary ? 250 : 120) - Math.min(100, idx * 4);
-        }
-        return -1;
+        return TsCompletionEngine.fuzzyScore(lowerPrefix, candidate);
     }
 }

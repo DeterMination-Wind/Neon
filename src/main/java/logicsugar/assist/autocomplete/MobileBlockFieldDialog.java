@@ -109,7 +109,8 @@ public final class MobileBlockFieldDialog extends Dialog{
         this.badgePane = new ScrollPane(badgeRow, Styles.noBarPane);
         this.badgePane.setScrollingDisabled(false, true);
         this.badgePane.setFadeScrollBars(false);
-        this.badgePane.setCancelTouchFocus(true);
+        this.badgePane.setCancelTouchFocus(false);
+        this.badgePane.setFlickScrollTapSquareSize(Scl.scl(24f));
 
         buildLayout();
         refreshState();
@@ -344,6 +345,7 @@ public final class MobileBlockFieldDialog extends Dialog{
 
     private void focusInput(){
         inputField.setCursorPosition(inputField.getText().length());
+        refreshState();
         if(Core.scene != null){
             Core.scene.setKeyboardFocus(inputField);
         }
@@ -462,10 +464,20 @@ public final class MobileBlockFieldDialog extends Dialog{
             nameLbl.setWrap(false);
             chip.add(nameLbl);
 
+            if(item.detail != null && !item.detail.isEmpty()
+                && !item.detail.equals(item.kind.badge) && !"mlog builtin".equals(item.detail)){
+                Label glossLbl = new Label(item.detail, Styles.defaultLabel);
+                glossLbl.setFontScale(0.68f);
+                glossLbl.setColor(RustwrightTheme.TEXT_MUTED);
+                glossLbl.setWrap(false);
+                chip.add(glossLbl).padLeft(5f);
+            }
+
             chip.clicked(() -> acceptCompletion(item));
             badgeRow.add(chip).height(30f).padRight(5f);
         }
         badgeRow.pack();
+        badgePane.setScrollXForce(0f);
     }
 
     /** Inserts a tapped completion badge at the current caret and keeps IME alive. */
@@ -473,6 +485,7 @@ public final class MobileBlockFieldDialog extends Dialog{
         if(item == null) return;
         CompletionItem.ApplyResult res = item.apply(inputField.getText(), inputField.getCursorPosition());
         inputField.setText(res.text);
+        inputField.clearSelection();
         inputField.setCursorPosition(res.caret);
         refreshState();
         if(Core.scene != null){
@@ -566,15 +579,19 @@ public final class MobileBlockFieldDialog extends Dialog{
         @Override
         public void imeUpdate(String text, int selStart, int selEnd, int compStart, int compEnd){
             String safe = text == null ? "" : text.replace("\r", "").replace("\n", "");
-            if(!safe.equals(getText())){
+            boolean textChanged = !safe.equals(getText());
+            int prevCaret = getCursorPosition();
+            if(textChanged){
                 setText(safe);
-                refreshState();
             }
             int len = safe.length();
             int s0 = Math.max(0, Math.min(selStart, len));
             int s1 = Math.max(0, Math.min(selEnd, len));
             if(s0 != s1) setSelection(s0, s1);
             else{ clearSelection(); setCursorPosition(s1); }
+            if(textChanged || getCursorPosition() != prevCaret){
+                refreshState();
+            }
         }
 
         @Override

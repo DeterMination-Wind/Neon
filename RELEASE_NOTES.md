@@ -6,24 +6,32 @@
 
 ### 本次新增
 
-- **内置 LogicSugar 升级到 v6.3.1 及最新主线，代码视图新增查找与替换并新增单位池操作积木**
-- **移动端积木字段新增自定义输入弹窗，支持实时校验与自动补全**
+- **内置 LogicSugar 升级到 v6.4.0，添加积木界面新增自定义面板，支持按分类长按拖动排序、拖动让位与增删语句**
+- **积木模式与移动端补全直接接入代码视图补全引擎，共享完整符号目录与实时游戏语言包中文释义**
+
+### 本次改动
+
+- **高级流程控制分类恢复为统一的分类色系**
 
 ### 本次修复
 
-- **修复安卓端大逻辑反复编辑触发的内存溢出崩溃与底部操作栏偏移问题**
-- **修复积木拖拽时视角上跳回弹以及代码视图中文补全与查找栏裁切问题**
-- **修复纯原版逻辑与多线程托管处理器误报外部修改警告的问题**
+- **修复移动端积木输入弹窗补全条不随已输入内容实时过滤以及完整输入后首候选消失的问题**
+- **修复补全存在匹配拆散单字符误匹配、连字符内容名被截断以及部分单位中文译名未遵循游戏语言包的问题**
+- **修复移动端自定义积木面板底部按钮图标与文字重叠以及补全栏触控滑动冲突的问题**
 
 ## English
 
 ### Added
 
-- **Bundled LogicSugar is updated to v6.3.1 plus latest main, adding Code View Find and Replace and Unit Pool Operation cards**
-- **Mobile block fields now use a custom input dialog with live validation and autocomplete**
+- **Bundled LogicSugar is updated to v6.4.0, adding a Customize Palette dialog with long-press drag reordering, live gap displacement, and per-category add or remove**
+- **Block-mode and mobile autocomplete now directly share Code View's completion engine, full symbol catalog, and live game bundle glosses**
+
+### Changed
+
+- **Restored uniform category coloring for statements in the Advanced Flow Control category**
 
 ### Fixed
 
-- **Fixed Android out-of-memory crashes and bottom toolbar drift when repeatedly editing large logic programs**
-- **Fixed viewport jumping on block drag, CJK variable completion, and Find and Replace bar clipping**
-- **Fixed false external-edit warnings on pure vanilla and managed worker processors**
+- **Fixed mobile block input completions not filtering live as text is typed and the exact-match first candidate disappearing once typed in full**
+- **Fixed scattered single-character substring matches, truncated hyphenated content names, and unit glosses overriding the active game bundle**
+- **Fixed icon and label overlap on Customize Palette bottom buttons and touch scroll conflicts on the mobile autocomplete bar**

@@ -91,12 +91,15 @@ public final class TsCodeGuideCatalog{
         }
 
         // 1. Dotted namespace.subcommand (ucontrol.approach, draw.rect, control.enabled, ulocate.ore, Math.floor)
+        //    or unitpool/flaglayout method calls (squad.bind, squad.syncTo, wf.pack, wf.extract, etc.)
         int dot = sym.indexOf('.');
         if(dot > 0 && dot < sym.length() - 1){
             String ns = sym.substring(0, dot);
             String sub = sym.substring(dot + 1);
             GuideDoc nsDoc = resolveNamespaceMember(ns, sub, l, zh);
             if(nsDoc != null) return nsDoc;
+            GuideDoc upDoc = resolveUnitPoolOrLayoutMethod(ns, sub, l, zh);
+            if(upDoc != null) return upDoc;
         }
 
         // 2. Language-specific / Sugar constructs (const, array..record, workers, shared, pfor, worker, offload, await, etc.)
@@ -330,6 +333,50 @@ public final class TsCodeGuideCatalog{
                 zh ? "每台工作处理器最多只能托管一个 offload 函数。" : "Each worker processor can host at most one offload function.",
                 "multithread");
         }
+        if("unitpool".equals(sym)){
+            String syn = l == CodeLanguage.PYTHON
+                ? "squad = unitpool(6)  # 或 unitpool(6, \"value\")"
+                : (l == CodeLanguage.CPP
+                    ? "auto squad = unitpool(6); // 或 unitpool(6, \"value\");"
+                    : "const squad = unitpool(6); // or unitpool(6, \"value\");");
+            String ex = l == CodeLanguage.PYTHON
+                ? "squad = unitpool(6)\nsquad.set(0, @unit)\nsquad.bind(i)\nf = read(squad, 0)\nwrite(f, squad, 0)\nsquad.syncTo(bigmem, 0)"
+                : (l == CodeLanguage.CPP
+                    ? "auto squad = unitpool(6);\nsquad.set(0, @unit);\nsquad.bind(i);\nauto f = read(squad, 0);\nwrite(f, squad, 0);\nsquad.syncTo(bigmem, 0);"
+                    : "const squad = unitpool(6);\nsquad.set(0, @unit);\nsquad.bind(i);\nlet f = read(squad, 0);\nwrite(f, squad, 0);\nsquad.syncTo(bigmem, 0);");
+            return new GuideDoc(sym,
+                zh ? "单位池 / 寄存器表 (unitpool)" : "Unit / Value Pool (unitpool)",
+                l.displayName + " · unit",
+                syn,
+                zh ? "编译期单位/数值寄存器表（0 运行时指令）。形参说明：\n• size（必填）：编译期正整数 >= 1（如 6，不能填变量），决定槽位数量。\n• mode（可选第 2 参）：\"unit\"（默认，专存单位，纯 bind 走直绑 ubind 跳表）或 \"value\"（纯数值寄存器表）。\n• table（可选第 3 参）：\"raw\"（默认，裸跳表省指令）或 \"bounds\"（开启 floor 与防 NaN 越界保护）。"
+                   : "Compile-time unit/value register pool (0 runtime instructions). Parameters:\n• size (required): compile-time positive integer >= 1 (no variables) setting slot count.\n• mode (optional 2nd): \"unit\" (default, direct ubind table when bind-only) or \"value\" (generic register array).\n• table (optional 3rd): \"raw\" (default, bare jump table) or \"bounds\" (floor + NaN-safe guards).",
+                ex,
+                zh ? "支持 bind/set/get/readFlag/writeFlag/syncTo/syncFrom 与 read/write；若全程序共用同一索引变量或写入值，调用点会自动省去 idx/val 赋值。"
+                   : "Supports bind/set/get/readFlag/writeFlag/syncTo/syncFrom and read/write; single index/value across dynamic calls auto-elides call-site copies.",
+                "unitpool");
+        }
+        if("flaglayout".equals(sym)){
+            String syn = l == CodeLanguage.PYTHON
+                ? "wf = flaglayout(\"owner:16, slot:6, state:4\")"
+                : (l == CodeLanguage.CPP
+                    ? "auto wf = flaglayout(\"owner:16, slot:6, state:4\");"
+                    : "const wf = flaglayout(\"owner:16, slot:6, state:4\");");
+            String ex = l == CodeLanguage.PYTHON
+                ? "wf = flaglayout(\"owner:16, slot:6, state:4\")\n# 十进制模式：flaglayout(\"dec owner:6, slot:2, state:2\")\nf = wf.pack(1001, 2, 1)\nst = wf.get(@unit, \"state\")\nv = wf.extract(f, \"slot\")\nwf.set(@unit, \"state\", 3)"
+                : (l == CodeLanguage.CPP
+                    ? "auto wf = flaglayout(\"owner:16, slot:6, state:4\");\n// 十进制模式：flaglayout(\"dec owner:6, slot:2, state:2\")\nauto f = wf.pack(1001, 2, 1);\nauto st = wf.get(@unit, \"state\");\nauto v = wf.extract(f, \"slot\");\nwf.set(@unit, \"state\", 3);"
+                    : "const wf = flaglayout(\"owner:16, slot:6, state:4\");\n// Decimal mode: flaglayout(\"dec owner:6, slot:2, state:2\")\nlet f = wf.pack(1001, 2, 1);\nlet st = wf.get(@unit, \"state\");\nlet v = wf.extract(f, \"slot\");\nwf.set(@unit, \"state\", 3);");
+            return new GuideDoc(sym,
+                zh ? "标记位段布局 (flaglayout)" : "Flag Bitfield Layout (flaglayout)",
+                l.displayName + " · unit",
+                syn,
+                zh ? "编译期 @unit.flag 位段布局（0 运行时指令）。形参说明：\n• spec（必填）：编译期字面量字符串，逗号分隔「字段名:宽度」。默认二进制模式总宽 <= 53 bit（如 \"owner:16, slot:6, state:4\"）；开头加 \"dec \" 切为十进制模式总宽 <= 15 位（如 \"dec owner:6, slot:2, state:2\"）。"
+                   : "Compile-time @unit.flag bitfield layout (0 runtime instructions). Parameter:\n• spec (required): compile-time string of comma-separated \"field:width\". Binary default <= 53 bits (e.g. \"owner:16, slot:6, state:4\"); prefix \"dec \" for <= 15 decimal digits.",
+                ex,
+                zh ? "提供 get(单位, \"字段\") / extract(整数, \"字段\") / set(单位, \"字段\", 值) / pack(v1, ...)；写入前自动 floor + max 0 钳位防污染相邻字段。"
+                   : "Provides get(unit, \"field\"), extract(intVal, \"field\"), set(unit, \"field\", val), pack(v1, ...); writes auto-clamp via floor + max 0.",
+                "flaglayout");
+        }
         if("unitfor".equals(sym)){
             String syn = l == CodeLanguage.PYTHON ? "for u in unitfor(@poly, 4):\n  ucontrol.approach(@thisx, @thisy, 8)"
                 : (l == CodeLanguage.CPP ? "for (auto u : unitfor(@poly, 4)) {\n  ucontrol.approach(@thisx, @thisy, 8);\n}"
@@ -394,6 +441,21 @@ public final class TsCodeGuideCatalog{
                 zh ? "Mindustry v160+ 内存越界 read 返回 null（Python 视图为 None）。" : "Out-of-bounds memory reads return null (None in Python).",
                 "codeview");
         }
+        if("goto".equals(sym) || "jump".equals(sym) || "label".equals(sym)){
+            String syn = l == CodeLanguage.PYTHON
+                ? "loop:\n  x = x + 1\n  jump(loop, x < 10)"
+                : "loop:\n  x = x + 1;\n  if (x < 10) goto loop;\n  // 或 jump(loop, x < 10);";
+            return new GuideDoc(sym,
+                zh ? "标签跳转 (goto / jump)" : "Label Jump (goto / jump)",
+                l.displayName + " · control",
+                syn,
+                zh ? "支持 `:标签名`（前置冒号无语法冲突）或 `标签名:` 定义零指令跳转目标，再用 `goto 标签;` 或 `jump(标签, 条件);` 编译为原版 `jump`。"
+                   : "Define a zero-cost target with `label:` and jump via `goto label;` or `jump(label, cond);` (lowers directly to vanilla `jump`).",
+                syn,
+                zh ? "也支持 `if (x > 0) goto done;` 或按行号 `jump(0)`；画布中原版 jump 积木切到代码视图会自动生成 `L行号:` 标签。"
+                   : "Supports `if (cond) goto label;` and numeric `jump(0)`; vanilla jump blocks convert to `L<n>:` labels automatically.",
+                "jump");
+        }
         if("switch".equals(sym) || "match".equals(sym) || "case".equals(sym) || "default".equals(sym)){
             String syn = l == CodeLanguage.PYTHON ? "match tier:\n  case 3:\n    print(\"High\")\n  case _:\n    print(\"Low\")"
                 : "switch (tier) {\n  case 3:\n    print(\"High\");\n    break;\n  default:\n    print(\"Low\");\n}";
@@ -417,6 +479,81 @@ public final class TsCodeGuideCatalog{
                 "func");
         }
         return null;
+    }
+
+    private static GuideDoc resolveUnitPoolOrLayoutMethod(String recv, String method, CodeLanguage l, boolean zh){
+        String semi = l == CodeLanguage.PYTHON ? "" : ";";
+        String decl = l == CodeLanguage.PYTHON ? "v = " : (l == CodeLanguage.CPP ? "auto v = " : "let v = ");
+        switch(method){
+            case "bind":
+                return new GuideDoc(recv + ".bind", zh ? "单位池绑定 (" + recv + ".bind)" : "UnitPool Bind (" + recv + ".bind)",
+                    l.displayName + " · unitpool", recv + ".bind(index)" + semi,
+                    zh ? "绑定单位池中指定槽位的单位。形参：index 可填常量整数（直接 1 行 ubind）或变量（走 select 或跳表）。"
+                       : "Binds the unit stored at `index`. Parameter: `index` accepts a constant integer (1-line ubind) or variable (select/jump table).",
+                    recv + ".bind(i)" + semi,
+                    zh ? "默认裸表模式需保证 index 为 [0, size) 整数；若可能越界或为 NaN，请将 unitpool 切为 \"bounds\"。"
+                       : "Default raw mode assumes integer index in [0, size); switch unitpool to \"bounds\" for NaN-safe null fallback.",
+                    "unitpool");
+            case "readFlag":
+            case "writeFlag":
+                return new GuideDoc(recv + "." + method,
+                    zh ? "单位池 Flag 读写 (" + recv + "." + method + ")" : "UnitPool Flag I/O (" + recv + "." + method + ")",
+                    l.displayName + " · unitpool",
+                    "readFlag".equals(method) ? decl + recv + ".readFlag(index)" + semi : recv + ".writeFlag(index, value)" + semi,
+                    zh ? "readFlag(i) 零 ubind 读取槽位单位的 @flag（等价于 read(pool, i)）；writeFlag(i, v) 保护当前 @unit 并写入目标单位的 @flag（等价于 write(v, pool, i)）。"
+                       : "readFlag(i) reads @flag with zero ubind (same as read(pool, i)); writeFlag(i, v) writes @flag while preserving current @unit (same as write(v, pool, i)).",
+                    "readFlag".equals(method) ? decl + recv + ".readFlag(i)" + semi : recv + ".writeFlag(i, 42)" + semi,
+                    zh ? "若槽位为 null，writeFlag 会自动跳过，不会误改当前 @unit。" : "writeFlag safely skips null slots without clobbering @unit.",
+                    "unitpool");
+            case "syncTo":
+            case "syncFrom":
+                return new GuideDoc(recv + "." + method,
+                    zh ? "单位池与内存同步 (" + recv + "." + method + ")" : "UnitPool Memory Sync (" + recv + "." + method + ")",
+                    l.displayName + " · unitpool",
+                    recv + "." + method + "(memOrSpan, base)" + semi,
+                    zh ? "syncTo(mem, base) 将存活单位的 @flag 脏检查同步到内存块或 span；syncFrom(mem, base) 将内存中的值反向写回有变化的单位 @flag。"
+                       : "syncTo(mem, base) dirty-syncs alive unit flags to a memory cell/span; syncFrom(mem, base) writes changed memory values back to unit flags.",
+                    recv + "." + method + "(bigmem, 0)" + semi,
+                    zh ? "支持直接传入 cell1/bank1 或已声明的 span 合并内存名。" : "Accepts either a real memory block (cell1/bank1) or a declared span name.",
+                    "unitpool");
+            case "extract":
+            case "pack":
+            case "readField":
+            case "writeField":
+                return new GuideDoc(recv + "." + method,
+                    zh ? "标记位段操作 (" + recv + "." + method + ")" : "FlagLayout Op (" + recv + "." + method + ")",
+                    l.displayName + " · flaglayout",
+                    "pack".equals(method)
+                        ? decl + recv + ".pack(v1, v2, ...)" + semi
+                        : ("writeField".equals(method)
+                            ? recv + ".writeField(@unit, \"state\", 1)" + semi
+                            : decl + recv + "." + method + "(src, \"state\")" + semi),
+                    zh ? "按 flaglayout 声明的位宽打包（pack）、从整数提取（extract）或读写单位 @flag 的指定字段（get/readField、set/writeField）。"
+                       : "Packs values (pack), extracts a field from a raw integer (extract), or reads/writes a named field on @unit.flag (get/readField, set/writeField).",
+                    "pack".equals(method)
+                        ? decl + recv + ".pack(1001, 2, 1)" + semi
+                        : decl + recv + ".extract(flagVal, \"state\")" + semi,
+                    zh ? "字段名必须是在 flaglayout 声明中出现的编译期字符串字面量。" : "Field name must be a compile-time string literal declared in the flaglayout.",
+                    "flaglayout");
+            case "get":
+            case "set":
+                return new GuideDoc(recv + "." + method,
+                    zh ? "单位池 / 标记布局读写 (" + recv + "." + method + ")" : "Pool / Layout Access (" + recv + "." + method + ")",
+                    l.displayName + " · unit",
+                    "get".equals(method)
+                        ? decl + recv + ".get(indexOrUnit)" + semi
+                        : recv + ".set(indexOrUnit, val)" + semi,
+                    zh ? "用于 unitpool：get(index) 读取槽位值、set(index, value) 写入单位或任意值（index 填整数或变量，value 填 @unit/变量/常量）；用于 flaglayout：get(unit, \"field\") 读字段、set(unit, \"field\", value) 写字段。"
+                       : "On unitpool: get(index) reads a slot, set(index, value) stores a unit or value. On flaglayout: get(unit, \"field\") / set(unit, \"field\", value) reads or writes a named bitfield.",
+                    "get".equals(method)
+                        ? decl + recv + ".get(0)" + semi
+                        : recv + ".set(0, @unit)" + semi,
+                    zh ? "unitpool 默认裸表省略越界检查（可传 \"bounds\" 开启）；flaglayout 写入自动 floor + max 0 钳位。"
+                       : "unitpool defaults to unchecked raw tables (pass \"bounds\" for guards); flaglayout writes auto-clamp non-negative integers.",
+                    "unitpool");
+            default:
+                return null;
+        }
     }
 
     private static boolean isDataContainer(String s){

@@ -321,6 +321,23 @@ public class SugarCanvas extends LCanvas{
         }
     }
 
+    /**
+     * Scrollable canvas lives inside a {@code .grow()} cell in {@code SugarLogicDialog}.
+     * Vanilla {@code ScrollPane.getPrefHeight()} reports the full unclipped height of all
+     * statements (e.g. 2,500+ px for 20+ blocks), which makes Arc's {@code Table} shrink
+     * sibling rows — pushing the bottom button bar off screen proportionally to block count.
+     * Returning 0 lets {@code .grow()} fill the exact remaining viewport between top and bottom bars.
+     */
+    @Override
+    public float getPrefHeight(){
+        return 0f;
+    }
+
+    @Override
+    public float getMinHeight(){
+        return 0f;
+    }
+
     @Override
     public void rebuild(){
         BoxSelect.canvasWillChange(this);
@@ -620,6 +637,7 @@ public class SugarCanvas extends LCanvas{
             }
             installQuickRefButton(statement);
             fixActionIconHitBounds();
+            logicsugar.assist.autocomplete.MobileBlockFieldDialog.installOnStatement(SugarCanvas.this, this);
         }
 
         /** Adds a small '?' button on LogicSugar card headers (placed before action buttons, away from X delete). */
@@ -830,6 +848,11 @@ public class SugarCanvas extends LCanvas{
     final class StructureController{
         final Seq<Pair> pairs = new Seq<>();
         final IdentityHashMap<StatementElem, Integer> indices = new IdentityHashMap<>();
+
+        void clear(){
+            pairs.clear();
+            indices.clear();
+        }
         boolean[] compilerInvalid = {};
         private int signature;
         /** 复用缓冲：refresh() 每帧对每条语句算一次签名，复用可避免每帧等量垃圾。 */
@@ -1129,6 +1152,16 @@ public class SugarCanvas extends LCanvas{
         }
     }
     /** Detaches any floating autocomplete / escape-preview overlays from Core.scene when the dialog closes. */
+    /** Releases heavy statement UI subtrees once the dialog has closed and saved, lowering idle heap on Android. */
+    public void clearForHide(){
+        cleanupOverlays();
+        BoxSelect.canvasWillChange(this);
+        if(statements != null){
+            statements.clearChildren();
+        }
+        structure.clear();
+    }
+
     public void cleanupOverlays(){
         if(autocomplete != null) autocomplete.cleanup();
         if(escapePreview != null) escapePreview.cleanup();

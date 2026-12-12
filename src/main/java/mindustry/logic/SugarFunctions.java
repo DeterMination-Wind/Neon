@@ -9,6 +9,7 @@ import logicsugar.assist.expr.ExprCompiler;
 import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.ShortCircuitCompiler;
 import logicsugar.assist.expr.SpanAccess;
+import logicsugar.assist.expr.UnitPoolRegistry;
 import mindustry.logic.LStatements.GetLinkStatement;
 import mindustry.logic.LStatements.InvalidStatement;
 import mindustry.logic.LStatements.JumpStatement;
@@ -85,6 +86,29 @@ import java.util.Set;
  * storage devices are exempt.
  */
 public final class SugarFunctions{
+    private static final ThreadLocal<Boolean> legacyTwoJumpLoopHeader = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    public static boolean enterLegacyTwoJumpLoopHeader(boolean legacy){
+        boolean prev = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+        legacyTwoJumpLoopHeader.set(legacy);
+        return prev;
+    }
+
+    public static void leaveLegacyTwoJumpLoopHeader(boolean prev){
+        legacyTwoJumpLoopHeader.set(prev);
+    }
+
+    private static final ThreadLocal<Boolean> legacyNoIfJumpFold = ThreadLocal.withInitial(() -> Boolean.FALSE);
+
+    public static boolean enterLegacyNoIfJumpFold(boolean legacy){
+        boolean prev = Boolean.TRUE.equals(legacyNoIfJumpFold.get());
+        legacyNoIfJumpFold.set(legacy);
+        return prev;
+    }
+
+    public static void leaveLegacyNoIfJumpFold(boolean prev){
+        legacyNoIfJumpFold.set(prev);
+    }
     private SugarFunctions(){}
 
     /** Compiler-reserved prefix; user function/parameter names may not use it. */
@@ -1201,6 +1225,9 @@ public final class SugarFunctions{
                                                    FunctionSet set, int index){
         // 旧名卡片（v5.1 载体）按规范新名分析：与菜单卡片完全同一条解析路径
         String operation = call.canonicalOperation();
+        if(DataModules.paletteParams(operation).isEmpty() && UnitPoolRegistry.isKnownMethod(operation)){
+            return;
+        }
         String expression = operation + "(" + (call.arguments == null ? "" : call.arguments) + ")";
         List<ExprCompiler.CallSite> sites = ExprCompiler.collectCalls(expression, operation);
         boolean root = true;
@@ -1904,43 +1931,73 @@ public final class SugarFunctions{
                 emitUnitFree(free, prefix, i, out);
             }else if(statement instanceof ForBeginStatement begin){
                 if(!begin.initial.isEmpty()) out.append("set ").append(begin.variable).append(' ').append(begin.initial).append('\n');
-                out.append(label(prefix, "for_check_", i)).append(":\n");
+                String checkLabel = label(prefix, "for_check_", i);
+                String bodyLabel = label(prefix, "for_body_", i);
+                String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
+                boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
                 if(begin.expressionMode){
-                    String bodyLabel = label(prefix, "for_body_", i);
-                    String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
+                    out.append(checkLabel).append(":\n");
                     if(begin.shortCircuitMode){
                         emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
                         out.append(bodyLabel).append(":\n");
-                    }else{
-                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
-                        out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
-                    }
-                }else{
-                    out.append("jump ").append(label(prefix, "for_body_", i)).append(' ').append(begin.op.name()).append(' ')
-                        .append(begin.variable).append(' ').append(begin.compare).append('\n');
-                }
-                if(!begin.shortCircuitMode || !begin.expressionMode){
-                    out.append("jump ").append(label(prefix, "stmt_", begin.destIndex + 1)).append(" always x false\n");
-                    out.append(label(prefix, "for_body_", i)).append(":\n");
-                }
-            }else if(statement instanceof WhileBeginStatement begin){
-                if(begin.expressionMode){
-                    String bodyLabel = label(prefix, "while_body_", i);
-                    String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
-                    if(begin.shortCircuitMode){
-                        emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
-                        out.append(bodyLabel).append(":\n");
-                    }else{
+                    }else if(legacyLoop){
                         String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
                         out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
                         out.append("jump ").append(exitLabel).append(" always x false\n");
                         out.append(bodyLabel).append(":\n");
+                    }else{
+                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(exitLabel).append(" equal ").append(condition).append(" 0\n");
                     }
+                }else if(legacyLoop){
+                    out.append(checkLabel).append(":\n");
+                    out.append("jump ").append(bodyLabel).append(' ').append(begin.op.name()).append(' ')
+                        .append(begin.variable).append(' ').append(begin.compare).append('\n');
+                    out.append("jump ").append(exitLabel).append(" always x false\n");
+                    out.append(bodyLabel).append(":\n");
+                }else if(canBottomTestFor(begin)){
+                    // Statically non-empty: no entry guard needed; bottom-tested 1 jump total.
+                    out.append(checkLabel).append(":\n");
+                }else if(begin.op == ConditionOp.always){
+                    out.append(checkLabel).append(":\n");
                 }else{
-                    out.append("jump ").append(label(prefix, "while_body_", i)).append(' ').append(begin.op.name()).append(' ')
+                    // Guarded bottom-tested loop: 1 entry guard + 1 bottom conditional back-edge
+                    // (same 2 static jumps as top-tested, but only 1 jump/iter at runtime!).
+                    emitComparisonSkip(begin.op, begin.variable, begin.compare, exitLabel, checkLabel, out);
+                    if(begin.op != ConditionOp.strictEqual){
+                        out.append(checkLabel).append(":\n");
+                    }
+                }
+            }else if(statement instanceof WhileBeginStatement begin){
+                String bodyLabel = label(prefix, "while_body_", i);
+                String exitLabel = label(prefix, "stmt_", begin.destIndex + 1);
+                boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                if(begin.expressionMode){
+                    if(begin.shortCircuitMode){
+                        emitShortCircuitCondition(begin.conditionExpr, prefix, i, bodyLabel, exitLabel, out);
+                        out.append(bodyLabel).append(":\n");
+                    }else if(legacyLoop){
+                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(bodyLabel).append(" notEqual ").append(condition).append(" 0\n");
+                        out.append("jump ").append(exitLabel).append(" always x false\n");
+                        out.append(bodyLabel).append(":\n");
+                    }else{
+                        String condition = emitConditionExpression(begin.conditionExpr, prefix, i, out, functions, mode, ids, strategy, assertEmit);
+                        out.append("jump ").append(exitLabel).append(" equal ").append(condition).append(" 0\n");
+                    }
+                }else if(legacyLoop){
+                    out.append("jump ").append(bodyLabel).append(' ').append(begin.op.name()).append(' ')
                         .append(begin.value).append(' ').append(begin.compare).append('\n');
-                    out.append("jump ").append(label(prefix, "stmt_", begin.destIndex + 1)).append(" always x false\n");
-                    out.append(label(prefix, "while_body_", i)).append(":\n");
+                    out.append("jump ").append(exitLabel).append(" always x false\n");
+                    out.append(bodyLabel).append(":\n");
+                }else if(begin.op == ConditionOp.always){
+                    // Infinite loop: zero header instructions!
+                }else{
+                    // Guarded bottom-tested while loop: 1 jump/iter instead of 2 jumps/iter!
+                    emitComparisonSkip(begin.op, begin.value, begin.compare, exitLabel, bodyLabel, out);
+                    if(begin.op != ConditionOp.strictEqual){
+                        out.append(bodyLabel).append(":\n");
+                    }
                 }
             }else if(statement instanceof SwitchBeginStatement begin){
                 emitSwitch(statements, i, begin, switchOwner, prefix, strategy, out);
@@ -1951,6 +2008,39 @@ public final class SugarFunctions{
                 if(switchOwner[i] < 0) throw error("default", i, "is outside a switch");
                 out.append(label(prefix, "default_", i)).append(":\n");
             }else if(statement instanceof IfBeginStatement begin){
+                boolean noIfFold = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get())
+                    || Boolean.TRUE.equals(legacyNoIfJumpFold.get());
+                if(!noIfFold && !begin.expressionMode && nextBranch[i] < 0
+                    && begin.destIndex == i + 2 && i + 1 < statements.size && !statementLabels[i + 1]){
+                    LStatement bodyStmt = statements.get(i + 1);
+                    if(bodyStmt instanceof ContinueStatement && continueOwner[i + 1] >= 0){
+                        int owner = continueOwner[i + 1];
+                        LStatement ownerStmt = statements.get(owner);
+                        String contTarget = null;
+                        if(ownerStmt instanceof ForBeginStatement){
+                            contTarget = label(prefix, "for_continue_", owner);
+                        }else if(ownerStmt instanceof UnitForBeginStatement){
+                            contTarget = label(prefix, "ub_step_", owner);
+                        }else if(ownerStmt instanceof WhileBeginStatement wCont){
+                            contTarget = (!wCont.expressionMode && wCont.op != ConditionOp.always)
+                                ? label(prefix, "while_continue_", owner)
+                                : label(prefix, "stmt_", owner);
+                        }
+                        if(contTarget != null){
+                            out.append("jump ").append(contTarget).append(' ').append(begin.op.name()).append(' ')
+                                .append(begin.value).append(' ').append(begin.compare).append('\n');
+                            i++;
+                            continue;
+                        }
+                    }else if(bodyStmt instanceof BreakStatement && breakOwner[i + 1] >= 0){
+                        BeginStatement owner = (BeginStatement)statements.get(breakOwner[i + 1]);
+                        String brkTarget = label(prefix, "stmt_", owner.destIndex + 1);
+                        out.append("jump ").append(brkTarget).append(' ').append(begin.op.name()).append(' ')
+                            .append(begin.value).append(' ').append(begin.compare).append('\n');
+                        i++;
+                        continue;
+                    }
+                }
                 String target = nextBranch[i] >= 0
                     ? label(prefix, "if_branch_", nextBranch[i])
                     : label(prefix, "stmt_", begin.destIndex + 1);
@@ -2005,8 +2095,13 @@ public final class SugarFunctions{
                     out.append("jump ").append(label(prefix, "for_continue_", owner)).append(" always x false\n");
                 }else if(ownerStmt instanceof UnitForBeginStatement){
                     out.append("jump ").append(label(prefix, "ub_step_", owner)).append(" always x false\n");
-                }else if(ownerStmt instanceof WhileBeginStatement){
-                    out.append("jump ").append(label(prefix, "stmt_", owner)).append(" always x false\n");
+                }else if(ownerStmt instanceof WhileBeginStatement wCont){
+                    boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                    if(!legacyLoop && !wCont.expressionMode && wCont.op != ConditionOp.always){
+                        out.append("jump ").append(label(prefix, "while_continue_", owner)).append(" always x false\n");
+                    }else{
+                        out.append("jump ").append(label(prefix, "stmt_", owner)).append(" always x false\n");
+                    }
                 }
             }else if(statement instanceof BlockEndStatement){
                 int beginIndex = findOwner(statements, i);
@@ -2018,16 +2113,40 @@ public final class SugarFunctions{
                         out.append(label(prefix, "for_continue_", beginIndex)).append(":\n");
                     }
                     if(!begin.step.isEmpty()) out.append("op add ").append(begin.variable).append(' ').append(begin.variable).append(' ').append(begin.step).append('\n');
-                    out.append("jump ").append(label(prefix, "for_check_", beginIndex)).append(" always x false\n");
-                }else if(owner instanceof UnitForBeginStatement){
-                    if(loopHasContinue(statements, beginIndex, continueOwner)){
-                        out.append(label(prefix, "ub_step_", beginIndex)).append(":\n");
+                    boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                    if(!legacyLoop && !begin.expressionMode && begin.op != ConditionOp.always){
+                        out.append("jump ").append(label(prefix, "for_check_", beginIndex)).append(' ')
+                            .append(begin.op.name()).append(' ').append(begin.variable).append(' ').append(begin.compare).append('\n');
+                    }else{
+                        out.append("jump ").append(label(prefix, "for_check_", beginIndex)).append(" always x false\n");
                     }
-                    out.append("op add ").append(ub(prefix, "n", beginIndex)).append(' ')
-                        .append(ub(prefix, "n", beginIndex)).append(" 1\n");
-                    out.append("jump ").append(label(prefix, "ub_scan_", beginIndex)).append(" always x false\n");
-                }else if(owner instanceof WhileBeginStatement){
-                    out.append("jump ").append(label(prefix, "stmt_", beginIndex)).append(" always x false\n");
+                }else if(owner instanceof UnitForBeginStatement ufor){
+                    int tableCount = parseUnitTableCount(ufor.count);
+                    if(tableCount > 0){
+                        out.append(label(prefix, "ub_step_", beginIndex)).append(":\n");
+                        String idx = ub(prefix, "i", beginIndex);
+                        out.append("op add ").append(idx).append(' ').append(idx).append(" 1\n");
+                        out.append("jump ").append(label(prefix, "ub_disp_", beginIndex))
+                            .append(" lessThan ").append(idx).append(' ').append(tableCount).append('\n');
+                    }else{
+                        if(loopHasContinue(statements, beginIndex, continueOwner)){
+                            out.append(label(prefix, "ub_step_", beginIndex)).append(":\n");
+                        }
+                        out.append("op add ").append(ub(prefix, "n", beginIndex)).append(' ')
+                            .append(ub(prefix, "n", beginIndex)).append(" 1\n");
+                        out.append("jump ").append(label(prefix, "ub_scan_", beginIndex)).append(" always x false\n");
+                    }
+                }else if(owner instanceof WhileBeginStatement wEnd){
+                    boolean legacyLoop = Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get());
+                    if(!legacyLoop && !wEnd.expressionMode && wEnd.op != ConditionOp.always){
+                        if(loopHasContinue(statements, beginIndex, continueOwner)){
+                            out.append(label(prefix, "while_continue_", beginIndex)).append(":\n");
+                        }
+                        out.append("jump ").append(label(prefix, "while_body_", beginIndex)).append(' ')
+                            .append(wEnd.op.name()).append(' ').append(wEnd.value).append(' ').append(wEnd.compare).append('\n');
+                    }else{
+                        out.append("jump ").append(label(prefix, "stmt_", beginIndex)).append(" always x false\n");
+                    }
                 }
             }else if(statement instanceof JumpStatement jump){
                 if(jump.destIndex == exitTarget){
@@ -2061,8 +2180,23 @@ public final class SugarFunctions{
             }else if(statement instanceof logicsugar.assist.data.DataDeclaration){
                 // F2: 数据子系统的声明卡（record/stack/queue/...）是纯编译期元数据：
                 // 不产出任何 mlog 行，注册表元数据由 DataModules.collectAll 在 lower 前建立
-            }else if(statement instanceof SugarStatements.SpanStatement){
-                // span 声明卡同样不产指令。读写在下面的 read/write 分支和表达式发射点展开。
+            }else if(statement instanceof SugarStatements.SpanStatement
+                || statement instanceof SugarStatements.UnitPoolStatement
+                || statement instanceof SugarStatements.FlagLayoutStatement){
+                // span / unitpool / flaglayout 声明卡不产指令；读写在 read/write 与 datacall/unitpoolop 分支展开。
+            }else if(statement instanceof SugarStatements.UnitPoolOpStatement upop){
+                java.util.List<String> upArgs = new java.util.ArrayList<>(3);
+                upArgs.add(upop.pool == null ? "" : upop.pool.trim());
+                if(upop.arg1 != null && !upop.arg1.trim().isEmpty()) upArgs.add(upop.arg1.trim());
+                if(upop.usesArg2() && upop.arg2 != null && !upop.arg2.trim().isEmpty()) upArgs.add(upop.arg2.trim());
+                String dst = upop.usesResult() && upop.result != null && !upop.result.trim().isEmpty() ? upop.result.trim() : "~";
+                try{
+                    if(!logicsugar.assist.expr.UnitPoolRegistry.tryEmitDataCall(upop.op, dst, upArgs, out)){
+                        throw error("unitpoolop", i, "unknown unitpool '" + upop.pool + "'");
+                    }
+                }catch(IllegalArgumentException e){
+                    throw error("unitpoolop", i, e.getMessage());
+                }
             }else if(statement instanceof SugarStatements.WorkersStatement
                 || statement instanceof SugarStatements.SharedStatement){
                 // 多处理器声明卡：纯编译期元数据，不产指令。
@@ -2092,6 +2226,10 @@ public final class SugarFunctions{
                 SpanAccess.appendRead(out, read.output, read.target, read.address);
             }else if(statement instanceof WriteStatement write && SpanAccess.isSpan(write.target)){
                 SpanAccess.appendWrite(out, write.input, write.target, write.address);
+            }else if(statement instanceof ReadStatement read && UnitPoolRegistry.isPool(read.target)){
+                UnitPoolRegistry.appendRead(out, read.output, read.target, read.address);
+            }else if(statement instanceof WriteStatement write && UnitPoolRegistry.isPool(write.target)){
+                UnitPoolRegistry.appendWrite(out, write.input, write.target, write.address);
             }else if(SugarDebugLines.isDebugStatement(statement)){
                 // Debug builds (emit) pass MDT's assert/log/… lines through as text; the
                 // default (strip) compiles them away so the saved mlog stays vanilla-parseable
@@ -2124,6 +2262,9 @@ public final class SugarFunctions{
         DataModule.PaletteCall spec = DataModules.paletteCall(call.operation);
         // 卡片文本/提示/载体都只写规范新名（旧载体重开即归一化，见 DataCallStatement）
         String operation = call.canonicalOperation();
+        if(UnitPoolRegistry.tryEmitDataCall(operation, call.destination, splitArgs(call.arguments == null ? "" : call.arguments), out)){
+            return;
+        }
         if(spec == null) throw new IllegalArgumentException("unknown data intrinsic '" + operation + "'");
         // The expression compiler always needs a concrete result operand so the last
         // intrinsic line can be optimized safely.  Void cards discard that legacy
@@ -2468,8 +2609,12 @@ public final class SugarFunctions{
             for(int k = 0; k < args.size(); k++){
                 emitArg(out, args.get(k), target.bindingName(k), functions, mode, ids, strategy, assertEmit);
             }
-            out.append("set ").append(target.retName()).append(" @counter\n");
-            out.append("op add ").append(target.retName()).append(' ').append(target.retName()).append(" 2\n");
+            if(Boolean.TRUE.equals(legacyTwoJumpLoopHeader.get())){
+                out.append("set ").append(target.retName()).append(" @counter\n");
+                out.append("op add ").append(target.retName()).append(' ').append(target.retName()).append(" 2\n");
+            }else{
+                out.append("op add ").append(target.retName()).append(" @counter 1\n");
+            }
             out.append("jump ").append(target.entryName()).append(" always x false\n");
             // A void callee never writes its result variable, so copying it would expose a
             // stale value; only value-returning functions hand something back.
@@ -2946,6 +3091,37 @@ public final class SugarFunctions{
         }
     }
 
+    private static Double parseStaticNum(String token){
+        if(token == null || token.isEmpty()) return null;
+        char c0 = token.charAt(0);
+        if(!((c0 >= '0' && c0 <= '9') || c0 == '-' || c0 == '+' || c0 == '.')) return null;
+        try{
+            double v = Double.parseDouble(token);
+            return Double.isFinite(v) ? v : null;
+        }catch(NumberFormatException ignored){
+            return null;
+        }
+    }
+
+    /** True when a non-expression for-loop is statically guaranteed to run at least 1 iteration,
+     *  allowing bottom-tested loop inversion (1 jump total, 1 jump per iteration). */
+    private static boolean canBottomTestFor(ForBeginStatement begin){
+        if(begin == null || begin.expressionMode || begin.initial == null || begin.initial.isEmpty()) return false;
+        Double initVal = parseStaticNum(begin.initial);
+        Double cmpVal = parseStaticNum(begin.compare);
+        if(initVal == null || cmpVal == null) return false;
+        switch(begin.op){
+            case lessThan: return initVal < cmpVal;
+            case lessThanEq: return initVal <= cmpVal;
+            case greaterThan: return initVal > cmpVal;
+            case greaterThanEq: return initVal >= cmpVal;
+            case equal: return Math.abs(initVal - cmpVal) < 0.000001;
+            case notEqual: return Math.abs(initVal - cmpVal) >= 0.000001;
+            case strictEqual: return Double.compare(initVal, cmpVal) == 0;
+            default: return false;
+        }
+    }
+
     /** Returns the op whose truth is the negation of {@code op}, or null when vanilla has no exact inverse. */
     private static ConditionOp negate(ConditionOp op){
         switch(op){
@@ -3213,36 +3389,83 @@ public final class SugarFunctions{
     }
 
     /**
-     * Processor-owned unit flag: tile position, never 0, exact in a double.
-     * Every unit-control card on one processor shares this value, so they are one fleet.
+     * Processor-owned unit flag: floor(@thisx) * 1000 + floor(@thisy) + 1.
+     * Always a positive integer >= 1 even at (0, 0) or on 2x2 processors with .5 coordinates.
      */
     private static void emitUnitId(StringBuilder out){
-        out.append("op mul __ls_ub_uid @thisx 100000\n");
-        out.append("op add __ls_ub_uid __ls_ub_uid @thisy\n");
+        out.append("op floor __ls_ub_x @thisx 0\n");
+        out.append("op mul __ls_ub_uid __ls_ub_x 1000\n");
+        out.append("op floor __ls_ub_y @thisy 0\n");
+        out.append("op add __ls_ub_uid __ls_ub_uid __ls_ub_y\n");
         out.append("op add __ls_ub_uid __ls_ub_uid 1\n");
     }
 
     /**
-     * Yields long enough that a peer processor which observed flag 0 just before our write
-     * still performs its own write before we read the flag back. {@code ipt} may be 1, so
-     * each {@code end} is one tick of every other processor. The gap matches the instructions
-     * between a fresh flag read and {@code ucontrol flag} in {@link #emitClaim}.
+     * Yields in-place across two @time frame boundaries without resetting @counter via `end`,
+     * so unitfor loops and functions continue seamlessly while still preventing same-tick races.
      */
-    private static void emitClaimYield(StringBuilder out){
-        out.append("end\nend\nend\nend\n");
+    private static void emitClaimYield(String prefix, int index, int serial, StringBuilder out){
+        String tVar = ub(prefix, "t", index);
+        String y1 = label(prefix, "ub_y1_" + serial + "_", index);
+        String y2 = label(prefix, "ub_y2_" + serial + "_", index);
+        out.append("set ").append(tVar).append(" @time\n");
+        out.append(y1).append(":\n");
+        out.append("jump ").append(y1).append(" equal @time ").append(tVar).append('\n');
+        out.append("set ").append(tVar).append(" @time\n");
+        out.append(y2).append(":\n");
+        out.append("jump ").append(y2).append(" equal @time ").append(tVar).append('\n');
     }
 
     private static String ub(String prefix, String kind, int index){
         return "__ls_ub_" + kind + "_" + prefix + index;
     }
 
-    /** Writes the flag, ends the pass, and jumps to {@code reject} unless the flag is still ours. */
-    private static void emitClaim(String prefix, int index, String reject, StringBuilder out){
+    private static String ubSlot(String prefix, int index, int slot){
+        return "__ls_ub_u_" + prefix + index + "_" + slot;
+    }
+
+    static int parseUnitTableCount(String countExpr){
+        if(countExpr == null || countExpr.isEmpty()) return -1;
+        for(int i = 0; i < countExpr.length(); i++){
+            if(!Character.isDigit(countExpr.charAt(i))) return -1;
+        }
+        try{
+            int n = Integer.parseInt(countExpr);
+            return (n >= 1 && n <= 16) ? n : -1;
+        }catch(NumberFormatException e){
+            return -1;
+        }
+    }
+
+    private static void emitCandidateCheck(String mode, String flag, String ctrl, String reject, StringBuilder out){
+        String m = SugarStatements.normalizeUnitMode(mode);
+        if("force".equals(m)){
+            out.append("sensor ").append(ctrl).append(" @unit @controlled\n");
+            out.append("jump ").append(reject).append(" greaterThan ").append(ctrl).append(" 1\n");
+        }else if("strict".equals(m)){
+            out.append("jump ").append(reject).append(" notEqual ").append(flag).append(" 0\n");
+            out.append("sensor ").append(ctrl).append(" @unit @controlled\n");
+            out.append("jump ").append(reject).append(" notEqual ").append(ctrl).append(" 0\n");
+            out.append("sensor ").append(flag).append(" @unit @flag\n");
+            out.append("jump ").append(reject).append(" notEqual ").append(flag).append(" 0\n");
+        }else{
+            // Normal single/multi-control: take over swarm units (controlled == 1, flag == 0 or tiny-flag < 1e-6),
+            // skip player/formation (controlled > 1) and other single/multi-control units (flag != 0).
+            out.append("jump ").append(reject).append(" notEqual ").append(flag).append(" 0\n");
+            out.append("sensor ").append(ctrl).append(" @unit @controlled\n");
+            out.append("jump ").append(reject).append(" greaterThan ").append(ctrl).append(" 1\n");
+            out.append("sensor ").append(flag).append(" @unit @flag\n");
+            out.append("jump ").append(reject).append(" notEqual ").append(flag).append(" 0\n");
+        }
+    }
+
+    /** Writes the flag, yields via @time, rebinds hold, and jumps to {@code reject} unless the flag is still ours. */
+    private static void emitClaim(String prefix, int index, int serial, String reject, StringBuilder out){
         String hold = ub(prefix, "h", index);
         String flag = ub(prefix, "f", index);
         out.append("set ").append(hold).append(" @unit\n");
         out.append("ucontrol flag __ls_ub_uid 0 0 0 0\n");
-        emitClaimYield(out);
+        emitClaimYield(prefix, index, serial, out);
         out.append("ubind ").append(hold).append('\n');
         out.append("jump ").append(reject).append(" equal @unit null\n");
         out.append("sensor ").append(flag).append(" @unit @flag\n");
@@ -3260,6 +3483,7 @@ public final class SugarFunctions{
         String keep = label(prefix, "ub_keep_", index);
         String take = label(prefix, "ub_take_", index);
         String lost = label(prefix, "ub_lost_", index);
+        String loop = label(prefix, "ub_loop_", index);
         String fail = label(prefix, "ub_fail_", index);
         String ok = label(prefix, "ub_ok_", index);
         emitUnitId(out);
@@ -3269,13 +3493,13 @@ public final class SugarFunctions{
         out.append("sensor ").append(dead).append(" @unit @dead\n");
         out.append("jump ").append(lost).append(" notEqual ").append(dead).append(" 0\n");
         out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(take).append(" equal ").append(flag).append(" __ls_ub_uid\n");
+        out.append("jump ").append(take).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
         out.append(lost).append(":\n");
         out.append("set ").append(hold).append(" null\n");
         out.append(scan).append(":\n");
         out.append("set ").append(steps).append(" 0\n");
         out.append("set ").append(anchor).append(" null\n");
-        out.append(label(prefix, "ub_loop_", index)).append(":\n");
+        out.append(loop).append(":\n");
         out.append("op add ").append(steps).append(' ').append(steps).append(" 1\n");
         out.append("jump ").append(fail).append(" greaterThan ").append(steps).append(" 8192\n");
         out.append("ubind ").append(bind.type).append('\n');
@@ -3285,15 +3509,11 @@ public final class SugarFunctions{
         out.append("set ").append(anchor).append(" @unit\n");
         out.append(keep).append(":\n");
         out.append("sensor ").append(dead).append(" @unit @dead\n");
-        out.append("jump ").append(label(prefix, "ub_loop_", index)).append(" notEqual ").append(dead).append(" 0\n");
+        out.append("jump ").append(loop).append(" notEqual ").append(dead).append(" 0\n");
         out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(take).append(" equal ").append(flag).append(" __ls_ub_uid\n");
-        out.append("jump ").append(label(prefix, "ub_loop_", index)).append(" notEqual ").append(flag).append(" 0\n");
-        out.append("sensor ").append(ctrl).append(" @unit @controlled\n");
-        out.append("jump ").append(label(prefix, "ub_loop_", index)).append(" notEqual ").append(ctrl).append(" 0\n");
-        out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(label(prefix, "ub_loop_", index)).append(" notEqual ").append(flag).append(" 0\n");
-        emitClaim(prefix, index, label(prefix, "ub_loop_", index), out);
+        out.append("jump ").append(take).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
+        emitCandidateCheck(bind.mode, flag, ctrl, loop, out);
+        emitClaim(prefix, index, 0, loop, out);
         out.append(take).append(":\n");
         out.append("set ").append(bind.variable).append(" @unit\n");
         out.append("set ").append(hold).append(" @unit\n");
@@ -3319,16 +3539,13 @@ public final class SugarFunctions{
         String fail = label(prefix, "ub_fail_", index);
         String ok = label(prefix, "ub_ok_", index);
         emitUnitId(out);
-        // Confirm the unit claimed on the previous entry. `held` is one-shot here: `take`
-        // clears it, so the next call scans for the next idle unit instead of sticking to
-        // this one (that is `unitbind`'s job).
         out.append("jump ").append(scan).append(" equal ").append(hold).append(" null\n");
         out.append("ubind ").append(hold).append('\n');
         out.append("jump ").append(lost).append(" equal @unit null\n");
         out.append("sensor ").append(dead).append(" @unit @dead\n");
         out.append("jump ").append(lost).append(" notEqual ").append(dead).append(" 0\n");
         out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(take).append(" equal ").append(flag).append(" __ls_ub_uid\n");
+        out.append("jump ").append(take).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
         out.append(lost).append(":\n");
         out.append("set ").append(hold).append(" null\n");
         out.append(scan).append(":\n");
@@ -3346,12 +3563,9 @@ public final class SugarFunctions{
         out.append("sensor ").append(dead).append(" @unit @dead\n");
         out.append("jump ").append(loop).append(" notEqual ").append(dead).append(" 0\n");
         out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(loop).append(" notEqual ").append(flag).append(" 0\n");
-        out.append("sensor ").append(ctrl).append(" @unit @controlled\n");
-        out.append("jump ").append(loop).append(" notEqual ").append(ctrl).append(" 0\n");
-        out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(loop).append(" notEqual ").append(flag).append(" 0\n");
-        emitClaim(prefix, index, loop, out);
+        out.append("jump ").append(loop).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
+        emitCandidateCheck(next.mode, flag, ctrl, loop, out);
+        emitClaim(prefix, index, 0, loop, out);
         out.append(take).append(":\n");
         out.append("set ").append(next.variable).append(" @unit\n");
         out.append("set ").append(hold).append(" null\n");
@@ -3380,6 +3594,11 @@ public final class SugarFunctions{
     }
 
     private static void emitUnitFor(UnitForBeginStatement begin, String prefix, int index, StringBuilder out){
+        int tableCount = parseUnitTableCount(begin.count);
+        if(tableCount > 0){
+            emitUnitForJumpTable(begin, tableCount, prefix, index, out);
+            return;
+        }
         String seen = ub(prefix, "n", index);
         String phase = ub(prefix, "p", index);
         String owned = ub(prefix, "o", index);
@@ -3415,16 +3634,12 @@ public final class SugarFunctions{
         out.append("sensor ").append(dead).append(" @unit @dead\n");
         out.append("jump ").append(scan).append(" notEqual ").append(dead).append(" 0\n");
         out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(ours).append(" equal ").append(flag).append(" __ls_ub_uid\n");
+        out.append("jump ").append(ours).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
         out.append("jump ").append(scan).append(" equal ").append(phase).append(" 0\n");
-        out.append("jump ").append(scan).append(" notEqual ").append(flag).append(" 0\n");
-        out.append("sensor ").append(ctrl).append(" @unit @controlled\n");
-        out.append("jump ").append(scan).append(" notEqual ").append(ctrl).append(" 0\n");
-        out.append("sensor ").append(flag).append(" @unit @flag\n");
-        out.append("jump ").append(scan).append(" notEqual ").append(flag).append(" 0\n");
+        emitCandidateCheck(begin.mode, flag, ctrl, scan, out);
         out.append("jump ").append(scan).append(" greaterThanEq ").append(seen).append(' ').append(begin.count).append('\n');
         out.append("jump ").append(scan).append(" lessThanEq ").append(room).append(" 0\n");
-        emitClaim(prefix, index, scan, out);
+        emitClaim(prefix, index, 0, scan, out);
         out.append("op sub ").append(room).append(' ').append(room).append(" 1\n");
         out.append("jump ").append(deliver).append(" always x false\n");
         out.append(ours).append(":\n");
@@ -3442,6 +3657,78 @@ public final class SugarFunctions{
         out.append("op sub ").append(room).append(' ').append(begin.count).append(' ').append(owned).append('\n');
         out.append("jump ").append(scan).append(" equal @unit null\n");
         out.append("jump ").append(keep).append(" always x false\n");
+        out.append(deliver).append(":\n");
+        out.append("set ").append(begin.variable).append(" @unit\n");
+    }
+
+    /**
+     * O(1)-per-unit @counter dispatch table for small constant counts (1..16):
+     * binds cached slot variables directly and only scans the map when a slot is empty/dead/lost,
+     * with a 500ms @time cooldown when the map has fewer units than {@code count}.
+     */
+    private static void emitUnitForJumpTable(UnitForBeginStatement begin, int count,
+                                             String prefix, int index, StringBuilder out){
+        String idx = ub(prefix, "i", index);
+        String off = ub(prefix, "o", index);
+        String cd = ub(prefix, "k", index);
+        String anchor = ub(prefix, "a", index);
+        String steps = ub(prefix, "s", index);
+        String flag = ub(prefix, "f", index);
+        String dead = ub(prefix, "d", index);
+        String ctrl = ub(prefix, "c", index);
+        String disp = label(prefix, "ub_disp_", index);
+        String check = label(prefix, "ub_chk_", index);
+        String refill = label(prefix, "ub_rfl_", index);
+        String scan = label(prefix, "ub_scan_", index);
+        String keep = label(prefix, "ub_keep_", index);
+        String scanFail = label(prefix, "ub_sfail_", index);
+        String deliver = label(prefix, "ub_give_", index);
+        String step = label(prefix, "ub_step_", index);
+
+        emitUnitId(out);
+        out.append("set ").append(idx).append(" 0\n");
+        out.append(disp).append(":\n");
+        out.append("op mul ").append(off).append(' ').append(idx).append(" 2\n");
+        out.append("op add @counter @counter ").append(off).append('\n');
+        for(int k = 0; k < count; k++){
+            out.append("ubind ").append(ubSlot(prefix, index, k)).append('\n');
+            out.append("jump ").append(check).append(" always x false\n");
+        }
+        out.append(check).append(":\n");
+        out.append("jump ").append(refill).append(" equal @unit null\n");
+        out.append("sensor ").append(dead).append(" @unit @dead\n");
+        out.append("jump ").append(refill).append(" notEqual ").append(dead).append(" 0\n");
+        out.append("sensor ").append(flag).append(" @unit @flag\n");
+        out.append("jump ").append(deliver).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
+        out.append(refill).append(":\n");
+        out.append("jump ").append(step).append(" greaterThan ").append(cd).append(" @time\n");
+        out.append("set ").append(steps).append(" 0\n");
+        out.append("set ").append(anchor).append(" null\n");
+        out.append(scan).append(":\n");
+        out.append("op add ").append(steps).append(' ').append(steps).append(" 1\n");
+        out.append("jump ").append(scanFail).append(" greaterThan ").append(steps).append(" 8192\n");
+        out.append("ubind ").append(begin.type).append('\n');
+        out.append("jump ").append(scanFail).append(" equal @unit null\n");
+        out.append("jump ").append(scanFail).append(" equal @unit ").append(anchor).append('\n');
+        out.append("jump ").append(keep).append(" notEqual ").append(anchor).append(" null\n");
+        out.append("set ").append(anchor).append(" @unit\n");
+        out.append(keep).append(":\n");
+        out.append("sensor ").append(dead).append(" @unit @dead\n");
+        out.append("jump ").append(scan).append(" notEqual ").append(dead).append(" 0\n");
+        out.append("sensor ").append(flag).append(" @unit @flag\n");
+        out.append("jump ").append(scan).append(" strictEqual ").append(flag).append(" __ls_ub_uid\n");
+        emitCandidateCheck(begin.mode, flag, ctrl, scan, out);
+        emitClaim(prefix, index, 0, scan, out);
+        out.append("set ").append(cd).append(" 0\n");
+        out.append("op mul ").append(off).append(' ').append(idx).append(" 2\n");
+        out.append("op add @counter @counter ").append(off).append('\n');
+        for(int k = 0; k < count; k++){
+            out.append("set ").append(ubSlot(prefix, index, k)).append(" @unit\n");
+            out.append("jump ").append(deliver).append(" always x false\n");
+        }
+        out.append(scanFail).append(":\n");
+        out.append("op add ").append(cd).append(" @time 500\n");
+        out.append("jump ").append(step).append(" always x false\n");
         out.append(deliver).append(":\n");
         out.append("set ").append(begin.variable).append(" @unit\n");
     }

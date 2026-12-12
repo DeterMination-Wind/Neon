@@ -23,28 +23,122 @@ public final class TsTypeChecker{
     private final List<TsDiagnostic> diagnostics;
     private final boolean privileged;
     private final Map<String, Integer> libraryArity;
+    private final CodeLanguage language;
+    private final Map<String, List<CallSite>> funcCalls = new java.util.LinkedHashMap<>();
+
+    private static final class CallSite{
+        final String callee;
+        final int line;
+        final int column;
+        final int endColumn;
+
+        CallSite(String callee, int line, int column, int endColumn){
+            this.callee = callee;
+            this.line = line;
+            this.column = column;
+            this.endColumn = endColumn;
+        }
+    }
 
     private int loopDepth = 0;
     private int switchDepth = 0;
     private int funcDepth = 0;
     private int structuredDepth = 0;
     private boolean currentFuncVoid = false;
+    private String currentFuncScope = "";
+    private String currentIsolatedRegion = "";
+    private final java.util.List<String> currentLoopStack = new java.util.ArrayList<>();
+    private int regionSeq = 0;
 
     private TsTypeChecker(TsScopeIndex scope, List<TsDiagnostic> diagnostics, boolean privileged,
-                          Map<String, Integer> libraryArity){
+                          Map<String, Integer> libraryArity, CodeLanguage language){
         this.scope = scope;
         this.diagnostics = diagnostics;
         this.privileged = privileged;
         this.libraryArity = libraryArity;
+        this.language = language == null ? CodeLanguage.TS : language;
     }
 
     public static void check(TsAst.Program program, TsScopeIndex scope, List<TsDiagnostic> diagnostics,
                              boolean privileged, Map<String, Integer> libraryArity){
+        check(program, scope, diagnostics, privileged, libraryArity, CodeLanguage.TS);
+    }
+
+    public static void check(TsAst.Program program, TsScopeIndex scope, List<TsDiagnostic> diagnostics,
+                             boolean privileged, Map<String, Integer> libraryArity, CodeLanguage language){
         if(program == null || diagnostics == null) return;
-        TsTypeChecker checker = new TsTypeChecker(scope, diagnostics, privileged, libraryArity);
+        TsTypeChecker checker = new TsTypeChecker(scope, diagnostics, privileged, libraryArity, language);
+        if(scope != null){
+            for(TsScopeIndex.LabelInfo dup : scope.duplicateLabels()){
+                diagnostics.add(TsDiagnostic.error(dup.line, dup.column, dup.endColumn,
+                    "ts.check.duplicate-label", "logicsugar.ts.err.duplicate_label",
+                    "Duplicate jump label ''{0}'' in the same scope", dup.name));
+            }
+        }
         for(TsAst.Stmt st : program.statements){
             checker.checkStmt(st);
         }
+        checker.checkRecursion();
+    }
+
+    private void checkRecursion(){
+        if(funcCalls.isEmpty()) return;
+        boolean py = language == CodeLanguage.PYTHON;
+        Set<String> reported = new java.util.HashSet<>();
+        for(Map.Entry<String, List<CallSite>> entry : funcCalls.entrySet()){
+            String fn = entry.getKey();
+            for(CallSite site : entry.getValue()){
+                if(site.callee.equals(fn)){
+                    String key = site.line + ":" + site.column + ":" + site.callee;
+                    if(!reported.add(key)) continue;
+                    if(py){
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion_py",
+                            "Recursive call to ''{0}'' is not supported (check if this line is accidentally indented into the function above)",
+                            fn));
+                    }else{
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion",
+                            "Recursive call to ''{0}'' is not supported",
+                            fn));
+                    }
+                }else if(canReach(site.callee, fn)){
+                    String key = site.line + ":" + site.column + ":" + site.callee;
+                    if(!reported.add(key)) continue;
+                    if(py){
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion_indirect_py",
+                            "Indirect recursion ''{0}'' -> ''{1}'' is not supported (check if this line is accidentally indented into the function above)",
+                            fn, site.callee));
+                    }else{
+                        diagnostics.add(TsDiagnostic.error(site.line, site.column, site.endColumn,
+                            "ts.sem.recursion", "logicsugar.ts.diag.recursion_indirect",
+                            "Indirect recursion ''{0}'' -> ''{1}'' is not supported",
+                            fn, site.callee));
+                    }
+                }
+            }
+        }
+    }
+
+    private boolean canReach(String start, String target){
+        if(start == null || target == null) return false;
+        Set<String> visited = new java.util.HashSet<>();
+        java.util.ArrayDeque<String> queue = new java.util.ArrayDeque<>();
+        queue.add(start);
+        visited.add(start);
+        while(!queue.isEmpty()){
+            String cur = queue.poll();
+            List<CallSite> edges = funcCalls.get(cur);
+            if(edges == null) continue;
+            for(CallSite edge : edges){
+                if(target.equals(edge.callee)) return true;
+                if(visited.add(edge.callee)){
+                    queue.add(edge.callee);
+                }
+            }
+        }
+        return false;
     }
 
     private void checkStmt(TsAst.Stmt st){
@@ -84,8 +178,14 @@ public final class TsTypeChecker{
             boolean prevVoid = currentFuncVoid;
             int prevLoop = loopDepth;
             int prevSwitch = switchDepth;
+            String prevFunc = currentFuncScope;
+            String prevIso = currentIsolatedRegion;
+            java.util.List<String> prevLoops = new java.util.ArrayList<>(currentLoopStack);
             loopDepth = 0;
             switchDepth = 0;
+            currentFuncScope = fn.name == null ? "" : fn.name;
+            currentIsolatedRegion = "";
+            currentLoopStack.clear();
             currentFuncVoid = fn.returnType != null && !fn.returnType.missing && "void".equals(fn.returnType.name);
             funcDepth++;
             structuredDepth++;
@@ -95,6 +195,10 @@ public final class TsTypeChecker{
             loopDepth = prevLoop;
             switchDepth = prevSwitch;
             currentFuncVoid = prevVoid;
+            currentFuncScope = prevFunc;
+            currentIsolatedRegion = prevIso;
+            currentLoopStack.clear();
+            currentLoopStack.addAll(prevLoops);
             return;
         }
 
@@ -125,11 +229,14 @@ public final class TsTypeChecker{
             checkStmt(fs.init);
             checkExpr(fs.condition);
             checkExpr(fs.update);
+            String loopId = "for:" + (++regionSeq);
+            currentLoopStack.add(loopId);
             loopDepth++;
             structuredDepth++;
             checkStmt(fs.body);
             structuredDepth--;
             loopDepth--;
+            currentLoopStack.remove(currentLoopStack.size() - 1);
             return;
         }
 
@@ -137,13 +244,19 @@ public final class TsTypeChecker{
             checkExpr(pf.startExpr);
             checkExpr(pf.endExpr);
             checkExpr(pf.poolExpr);
+            String prevIso = currentIsolatedRegion;
+            currentIsolatedRegion = "pfor:" + (++regionSeq);
             loopDepth++;
             checkStmt(pf.body);
             loopDepth--;
+            currentIsolatedRegion = prevIso;
             return;
         }
         if(st instanceof TsAst.WorkerBlockStmt wb){
+            String prevIso = currentIsolatedRegion;
+            currentIsolatedRegion = "worker:" + (++regionSeq);
             checkStmt(wb.body);
+            currentIsolatedRegion = prevIso;
             return;
         }
         if(st instanceof TsAst.OffloadFuncStmt of){
@@ -154,11 +267,14 @@ public final class TsTypeChecker{
             checkReservedName(ufs.varName, ufs.line, ufs.column, ufs.endColumn);
             checkExpr(ufs.count);
             checkExpr(ufs.unitType);
+            String loopId = "unitfor:" + (++regionSeq);
+            currentLoopStack.add(loopId);
             loopDepth++;
             structuredDepth++;
             checkStmt(ufs.body);
             structuredDepth--;
             loopDepth--;
+            currentLoopStack.remove(currentLoopStack.size() - 1);
             return;
         }
 
@@ -182,6 +298,18 @@ public final class TsTypeChecker{
             }
             structuredDepth--;
             switchDepth--;
+            return;
+        }
+
+        if(st instanceof TsAst.LabelStmt){
+            return;
+        }
+
+        if(st instanceof TsAst.GotoStmt gt){
+            if(gt.targetLabel != null && !gt.targetLabel.isEmpty()){
+                validateJumpTarget(gt.targetLabel, gt.line, gt.column, gt.endColumn);
+            }
+            if(gt.condition != null) checkExpr(gt.condition);
             return;
         }
 
@@ -338,6 +466,21 @@ public final class TsTypeChecker{
                         }
                     }
                 }
+                return;
+            }
+        }
+
+        // Java-source object method call validation (e.g. u.isFlying(), b.configure(v), u.move(x, y))
+        if(call.callee instanceof TsAst.MemberExpr mem && !mem.incomplete
+            && !(mem.object instanceof TsAst.IdentExpr ns && (TsCatalog.isNamespace(ns.name) || "Math".equals(ns.name)))){
+            String m = mem.member;
+            MindustryJavaApi.MemberSpec spec = MindustryJavaApi.GETTER_METHOD_MAP.get(m);
+            if(spec == null) spec = MindustryJavaApi.BUILDING_CONTROL_METHODS.get(m);
+            if(spec == null) spec = MindustryJavaApi.UNIT_CONTROL_METHODS.get(m);
+            if(spec != null && !call.incomplete && spec.arity >= 0 && call.args.size() != spec.arity){
+                diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                    "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
+                    "''{0}'' expects {1} argument(s), got {2}", m, spec.arity, call.args.size()));
             }
             return;
         }
@@ -345,6 +488,63 @@ public final class TsTypeChecker{
         // Flat function / command call
         if(call.callee instanceof TsAst.IdentExpr id){
             String fnName = id.name;
+            if("unitpool".equals(fnName)){
+                if(!call.incomplete){
+                    if(call.args.size() < 1 || call.args.size() > 3){
+                        diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                            "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
+                            "''unitpool'' expects 1 to 3 argument(s), got {0}", call.args.size()));
+                    }else{
+                        TsAst.Expr a0 = call.args.get(0);
+                        boolean validSize = false;
+                        if(a0 instanceof TsAst.NumberLit n){
+                            try{ validSize = Integer.parseInt(n.raw.replace("_", "")) >= 1; }catch(NumberFormatException ignored){}
+                        }
+                        if(!validSize){
+                            diagnostics.add(TsDiagnostic.error(a0.line, a0.column, a0.endColumn,
+                                "ts.sem.unitpool-size", "logicsugar.ts.diag.unitpool_size",
+                                "unitpool size must be a positive integer (>= 1)"));
+                        }
+                    }
+                }
+                return;
+            }
+            if("flaglayout".equals(fnName)){
+                if(!call.incomplete){
+                    if(call.args.size() != 1 || !(call.args.get(0) instanceof TsAst.StringLit sl)){
+                        diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                            "ts.sem.flaglayout-spec", "logicsugar.ts.diag.flaglayout_spec",
+                            "flaglayout expects a specification string (e.g. 'owner:16, slot:6, state:4')"));
+                    }else{
+                        try{
+                            logicsugar.assist.expr.UnitPoolRegistry.parseFlagLayout("layout", sl.value);
+                        }catch(IllegalArgumentException ex){
+                            diagnostics.add(TsDiagnostic.error(sl.line, sl.column, sl.endColumn,
+                                "ts.sem.flaglayout-spec", "logicsugar.ts.diag.flaglayout_spec",
+                                ex.getMessage()));
+                        }
+                    }
+                }
+                return;
+            }
+            if("jump".equals(fnName)){
+                if(!call.incomplete && (call.args.isEmpty() || call.args.size() > 2)){
+                    diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
+                        "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
+                        "''{0}'' expects 1 to 2 argument(s), got {1}", "jump", call.args.size()));
+                }else if(!call.args.isEmpty()){
+                    TsAst.Expr targetArg = call.args.get(0);
+                    if(targetArg instanceof TsAst.IdentExpr tid){
+                        validateJumpTarget(tid.name, tid.line, tid.column, tid.endColumn);
+                    }else if(!(targetArg instanceof TsAst.NumberLit)){
+                        diagnostics.add(TsDiagnostic.error(targetArg.line, targetArg.column, targetArg.endColumn,
+                            "ts.parse.goto-target", "logicsugar.ts.err.goto_target",
+                            "Expected label name or line index in ''jump''"));
+                    }
+
+                }
+                return;
+            }
             TsCatalog.FunctionSpec builtin = TsCatalog.FUNCTIONS.get(fnName);
             if(builtin != null){
                 if(builtin.privileged && !privileged){
@@ -353,12 +553,14 @@ public final class TsTypeChecker{
                         "''{0}'' requires a World Processor", fnName));
                 }
                 if(!call.incomplete && !"shared".equals(fnName) && !"workers".equals(fnName) && !"asynccall".equals(fnName) && !"__await".equals(fnName)){
-                    int expected = builtin.inParams.length;
-                    if(call.args.size() != expected){
+                    int maxExpected = builtin.inParams.length;
+                    int minExpected = maxExpected;
+                    while(minExpected > 0 && builtin.inParams[minExpected - 1].endsWith("?")) minExpected--;
+                    if(call.args.size() < minExpected || call.args.size() > maxExpected){
                         diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
                             "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
                             "''{0}'' expects {1} argument(s), got {2}",
-                            fnName, expected, call.args.size()));
+                            fnName, maxExpected, call.args.size()));
                     }
                 }
                 return;
@@ -366,6 +568,10 @@ public final class TsTypeChecker{
             // User-defined function in current file
             TsScopeIndex.Symbol userFn = scope.getFunction(fnName);
             if(userFn != null){
+                if(funcDepth > 0 && currentFuncScope != null && !currentFuncScope.isEmpty()){
+                    funcCalls.computeIfAbsent(currentFuncScope, k -> new java.util.ArrayList<>())
+                        .add(new CallSite(fnName, call.line, call.column, call.endColumn));
+                }
                 if(!call.incomplete && userFn.arity >= 0 && call.args.size() != userFn.arity){
                     diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
                         "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
@@ -387,6 +593,46 @@ public final class TsTypeChecker{
         }
     }
 
+    private void validateJumpTarget(String labelName, int line, int col, int endCol){
+        if(scope == null || labelName == null || labelName.isEmpty()) return;
+        TsScopeIndex.LabelInfo info = scope.getLabelInScope(currentFuncScope, labelName);
+        if(info == null){
+            if(scope.hasLabelInAnyScope(labelName)){
+                diagnostics.add(TsDiagnostic.error(line, col, endCol,
+                    "ts.check.jump-cross-func", "logicsugar.ts.err.jump_cross_func",
+                    "Cannot jump across function boundary to label ''{0}''", labelName));
+            }else{
+                diagnostics.add(TsDiagnostic.error(line, col, endCol,
+                    "ts.check.unknown-label", "logicsugar.ts.err.unknown_label",
+                    "Unknown jump label ''{0}''", labelName));
+            }
+            return;
+        }
+        // Disallow jumping into or out of pfor / worker concurrency blocks
+        if(!currentIsolatedRegion.equals(info.isolatedRegion)){
+            diagnostics.add(TsDiagnostic.error(line, col, endCol,
+                "ts.check.jump-cross-region", "logicsugar.ts.err.jump_cross_region",
+                "Cannot jump across pfor/worker concurrency boundary to label ''{0}''", labelName));
+            return;
+        }
+        // Allow jumping OUT of for/unitfor (like labeled break), but forbid jumping INTO them
+        // (which would bypass loop init / unit claim state machines)
+        if(info.loopStack.size() > currentLoopStack.size()){
+            diagnostics.add(TsDiagnostic.error(line, col, endCol,
+                "ts.check.jump-into-loop", "logicsugar.ts.err.jump_into_loop",
+                "Cannot jump into the middle of a for/unitfor loop (label ''{0}'')", labelName));
+            return;
+        }
+        for(int i = 0; i < info.loopStack.size(); i++){
+            if(!info.loopStack.get(i).equals(currentLoopStack.get(i))){
+                diagnostics.add(TsDiagnostic.error(line, col, endCol,
+                    "ts.check.jump-into-loop", "logicsugar.ts.err.jump_into_loop",
+                    "Cannot jump into another for/unitfor loop (label ''{0}'')", labelName));
+                return;
+            }
+        }
+    }
+
     private void checkReservedName(String name, int line, int col, int endCol){
         if(TsCatalog.isReservedIdentifier(name)){
             diagnostics.add(TsDiagnostic.error(line, col, endCol,
@@ -401,6 +647,10 @@ public final class TsTypeChecker{
         // Mindustry allows boolean <-> number seamlessly (0/1)
         if(("number".equals(expected) && "boolean".equals(actual))
             || ("boolean".equals(expected) && "number".equals(actual))){
+            return;
+        }
+        if(("content".equals(expected) && "UnitType".equals(actual))
+            || ("UnitType".equals(expected) && "content".equals(actual))){
             return;
         }
         diagnostics.add(TsDiagnostic.warning(expr.line, expr.column, expr.endColumn,

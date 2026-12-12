@@ -84,6 +84,9 @@ public final class SugarStatements{
         LAssembler.customParsers.put("matrix", SugarStatements::parseMatrix);
         LAssembler.customParsers.put("arrayinit", SugarStatements::parseArrayInit);
         LAssembler.customParsers.put("span", SugarStatements::parseSpan);
+        LAssembler.customParsers.put("unitpool", SugarStatements::parseUnitPool);
+        LAssembler.customParsers.put("unitpoolop", SugarStatements::parseUnitPoolOp);
+        LAssembler.customParsers.put("flaglayout", SugarStatements::parseFlagLayout);
         LAssembler.customParsers.put("workers", SugarStatements::parseWorkers);
         LAssembler.customParsers.put("shared", SugarStatements::parseShared);
         LAssembler.customParsers.put("workerbegin", SugarStatements::parseWorkerBegin);
@@ -850,6 +853,257 @@ public final class SugarStatements{
      * <p>存档仍是定长 3 token {@code span <name> "<expr>"}。整段表达式放进引号，
      * 因为 LParser 复用静态 token 数组，可变个数的 cell 名会把上一行的残值读进来。</p>
      */
+    /** Compile-time unit/value register pool declaration card (0 runtime instructions). */
+    public static class UnitPoolStatement extends SugarStatement{
+        public String name = "squad";
+        public String size = "4";
+        /** False (default) = unit pool (bind-first ubind jump table); true = generic value register table. */
+        public boolean valueMode;
+        /** True (default) = bare @counter jump table (no floor / bounds / oob); false = guarded bounds mode. */
+        public boolean rawTable = true;
+
+        @Override
+        public void build(Table table){
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
+                    field(row1, name, v -> name = v).width(96f).padLeft(4f).self(c -> hint(c, "unitpool.name"));
+                    row1.add(text("unitpool.size", "size")).padLeft(8f).self(c -> hint(c, "unitpool.size"));
+                    field(row1, size, v -> size = v).width(52f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.table(this::rebuildKindMode).left();
+                    row2.table(this::rebuildTableMode).padLeft(6f).left();
+                }).left().padTop(2f);
+            }else{
+                table.add(text("unitpool.name", "name")).self(c -> hint(c, "unitpool.name"));
+                field(table, name, v -> name = v).width(96f).padLeft(4f).self(c -> hint(c, "unitpool.name"));
+                table.add(text("unitpool.size", "size")).padLeft(8f).self(c -> hint(c, "unitpool.size"));
+                field(table, size, v -> size = v).width(52f).padLeft(4f).self(c -> hint(c, "unitpool.size"));
+                table.table(this::rebuildKindMode).padLeft(8f).left();
+                table.table(this::rebuildTableMode).padLeft(6f).left();
+            }
+        }
+
+        private void rebuildKindMode(Table t){
+            t.clearChildren();
+            t.left();
+            t.update(() -> t.setColor(elem == null ? Pal.logicControl : elem.color));
+            t.button(b -> {
+                b.add(text(valueMode ? "unitpool.kind.value" : "unitpool.kind.unit", valueMode ? "value" : "unit"));
+                b.clicked(() -> {
+                    valueMode = !valueMode;
+                    rebuildKindMode(t);
+                    SugarCanvas.refreshCurrent();
+                });
+            }, Styles.logict, () -> {}).height(38f).minWidth(56f).self(c -> hint(c, "unitpool.kind"));
+        }
+
+        private void rebuildTableMode(Table t){
+            t.clearChildren();
+            t.left();
+            t.update(() -> t.setColor(elem == null ? Pal.logicControl : elem.color));
+            t.button(b -> {
+                b.add(text(rawTable ? "unitpool.table.raw" : "unitpool.table.safe", rawTable ? "raw" : "bounds"));
+                b.clicked(() -> {
+                    rawTable = !rawTable;
+                    rebuildTableMode(t);
+                    SugarCanvas.refreshCurrent();
+                });
+            }, Styles.logict, () -> {}).height(38f).minWidth(64f).self(c -> hint(c, "unitpool.table"));
+        }
+
+        @Override public String name(){ return cardText("unitpool.card", "UnitPool"); }
+        @Override public String typeName(){ return "UnitPool"; }
+        @Override public String searchTerms(){ return "unitpool pool ubind flag squad value regarray raw"; }
+        @Override public LCategory category(){ return LCategory.unit; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("unitpool ").append(optional(name))
+                .append(' ').append(optional(size))
+                .append(' ').append(valueMode ? "value" : "unit");
+            if(!rawTable) out.append(" bounds");
+        }
+    }
+
+    /** Block-mode operation card for UnitPool (bind / set / get / readFlag / writeFlag / syncTo / syncFrom). */
+    public static class UnitPoolOpStatement extends SugarStatement{
+        private static final String[] OPS = {"bind", "set", "get", "readFlag", "writeFlag", "syncTo", "syncFrom"};
+
+        public String pool = "squad";
+        public String op = "bind";
+        public String arg1 = "0";
+        public String arg2 = "@unit";
+        public String result = "u";
+
+        public boolean usesArg2(){
+            return "set".equals(op) || "writeFlag".equals(op) || "syncTo".equals(op) || "syncFrom".equals(op);
+        }
+
+        public boolean usesResult(){
+            return "get".equals(op) || "readFlag".equals(op);
+        }
+
+        public boolean isSyncOp(){
+            return "syncTo".equals(op) || "syncFrom".equals(op);
+        }
+
+        private static String sanitizeOp(String raw){
+            if(raw != null){
+                for(String o : OPS){
+                    if(o.equals(raw)) return o;
+                }
+            }
+            return "bind";
+        }
+
+        private static String nextOp(String cur){
+            for(int i = 0; i < OPS.length; i++){
+                if(OPS[i].equals(cur)) return OPS[(i + 1) % OPS.length];
+            }
+            return OPS[0];
+        }
+
+        @Override
+        public void build(Table table){
+            op = sanitizeOp(op);
+            table.table(body -> rebuildBody(body)).left();
+        }
+
+        private void rebuildBody(Table t){
+            t.clearChildren();
+            t.left();
+            t.update(() -> t.setColor(elem == null ? Pal.logicControl : elem.color));
+            boolean narrow = SugarCanvas.compactStatementLayout();
+            if(narrow){
+                t.table(row1 -> {
+                    row1.setColor(t.color);
+                    row1.left();
+                    row1.add(text("unitpoolop.pool", "pool")).self(c -> hint(c, "unitpoolop.pool"));
+                    field(row1, pool, v -> pool = v).width(84f).padLeft(4f).self(c -> hint(c, "unitpoolop.pool"));
+                    row1.button(b -> {
+                        b.add(op);
+                        b.clicked(() -> {
+                            op = nextOp(op);
+                            if("syncTo".equals(op) || "syncFrom".equals(op)){
+                                if("0".equals(arg1)) arg1 = "cell1";
+                                if("@unit".equals(arg2)) arg2 = "0";
+                            }else if("set".equals(op)){
+                                if("cell1".equals(arg1)) arg1 = "0";
+                                if("0".equals(arg2)) arg2 = "@unit";
+                            }
+                            rebuildBody(t);
+                            SugarCanvas.refreshCurrent();
+                        });
+                    }, Styles.logict, () -> {}).height(36f).minWidth(76f).padLeft(6f).self(c -> hint(c, "unitpoolop.op"));
+                }).left().row();
+                t.table(row2 -> {
+                    row2.setColor(t.color);
+                    row2.left();
+                    addDynamicFields(row2, 84f);
+                }).left().padTop(2f);
+            }else{
+                t.add(text("unitpoolop.pool", "pool")).self(c -> hint(c, "unitpoolop.pool"));
+                field(t, pool, v -> pool = v).width(84f).padLeft(4f).self(c -> hint(c, "unitpoolop.pool"));
+                t.button(b -> {
+                    b.add(op);
+                    b.clicked(() -> {
+                        op = nextOp(op);
+                        if("syncTo".equals(op) || "syncFrom".equals(op)){
+                            if("0".equals(arg1)) arg1 = "cell1";
+                            if("@unit".equals(arg2)) arg2 = "0";
+                        }else if("set".equals(op)){
+                            if("cell1".equals(arg1)) arg1 = "0";
+                            if("0".equals(arg2)) arg2 = "@unit";
+                        }
+                        rebuildBody(t);
+                        SugarCanvas.refreshCurrent();
+                    });
+                }, Styles.logict, () -> {}).height(38f).minWidth(76f).padLeft(6f).self(c -> hint(c, "unitpoolop.op"));
+                addDynamicFields(t, 84f);
+            }
+        }
+
+        private void addDynamicFields(Table row, float w){
+            if(usesResult()){
+                row.add(text("unitpoolop.result", "result")).padLeft(6f).self(c -> hint(c, "unitpoolop.result"));
+                field(row, result, v -> result = v).width(w).padLeft(4f).self(c -> hint(c, "unitpoolop.result"));
+            }
+            String lbl1Key = isSyncOp() ? "unitpoolop.mem" : "unitpoolop.idx";
+            String lbl1Def = isSyncOp() ? "mem" : "index";
+            row.add(text(lbl1Key, lbl1Def)).padLeft(6f).self(c -> hint(c, "unitpoolop.arg1"));
+            field(row, arg1, v -> arg1 = v).width(w).padLeft(4f).self(c -> hint(c, "unitpoolop.arg1"));
+            if(usesArg2()){
+                String lbl2Key = isSyncOp() ? "unitpoolop.base" : "unitpoolop.val";
+                String lbl2Def = isSyncOp() ? "base" : "value";
+                row.add(text(lbl2Key, lbl2Def)).padLeft(6f).self(c -> hint(c, "unitpoolop.arg2"));
+                field(row, arg2, v -> arg2 = v).width(w).padLeft(4f).self(c -> hint(c, "unitpoolop.arg2"));
+            }
+        }
+
+        @Override public String name(){ return cardText("unitpoolop.card", "PoolOp"); }
+        @Override public String typeName(){ return "UnitPoolOp"; }
+        @Override public String searchTerms(){ return "unitpoolop unitpool bind set get readFlag writeFlag syncTo syncFrom pool"; }
+        @Override public LCategory category(){ return LCategory.unit; }
+
+        @Override
+        public void write(StringBuilder out){
+            op = sanitizeOp(op);
+            out.append("unitpoolop ").append(optional(pool))
+                .append(' ').append(optional(op))
+                .append(' ').append(optional(arg1))
+                .append(' ').append(usesArg2() ? optional(arg2) : "~")
+                .append(' ').append(usesResult() ? optional(result) : "~");
+        }
+    }
+
+    /** Compile-time 53-bit binary or 15-digit decimal @unit.flag layout declaration card (0 runtime instructions). */
+    public static class FlagLayoutStatement extends SugarStatement{
+        public String name = "wf";
+        public String spec = "owner:16, slot:6, state:4";
+
+        @Override
+        public void build(Table table){
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("flaglayout.name", "name")).self(c -> hint(c, "flaglayout.name"));
+                    field(row1, name, v -> name = v).width(92f).padLeft(4f).self(c -> hint(c, "flaglayout.name"));
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("flaglayout.spec", "fields")).self(c -> hint(c, "flaglayout.spec"));
+                    row2.add(new ExpressionEditor(spec, text("flaglayout.spec.hint", "owner:16, slot:6, state:4"), v -> spec = v))
+                        .growX().padLeft(4f).self(c -> hint(c, "flaglayout.spec"));
+                }).growX().fillX().left().padTop(2f);
+            }else{
+                table.add(text("flaglayout.name", "name")).self(c -> hint(c, "flaglayout.name"));
+                field(table, name, v -> name = v).width(92f).padLeft(4f).self(c -> hint(c, "flaglayout.name"));
+                table.add(text("flaglayout.spec", "fields")).padLeft(8f).self(c -> hint(c, "flaglayout.spec"));
+                table.add(new ExpressionEditor(spec, text("flaglayout.spec.hint", "owner:16, slot:6, state:4"), v -> spec = v))
+                    .growX().padLeft(4f).self(c -> hint(c, "flaglayout.spec"));
+            }
+        }
+
+        @Override public String name(){ return cardText("flaglayout.card", "FlagLayout"); }
+        @Override public String typeName(){ return "FlagLayout"; }
+        @Override public String searchTerms(){ return "flaglayout flag bitfield bit dec struct"; }
+        @Override public LCategory category(){ return LCategory.unit; }
+
+        @Override
+        public void write(StringBuilder out){
+            out.append("flaglayout ").append(optional(name))
+                .append(" \"").append(escapeQuoted(spec == null ? "" : spec)).append('"');
+        }
+    }
+
     public static class SpanStatement extends SugarStatement{
         /** 合并后的内存名。read/write 和数组的 memory 都填它。 */
         public String name = "mem";
@@ -1255,16 +1509,56 @@ public final class SugarStatements{
      * and then yields before trusting it, so copies of this processor built in the
      * same tick cannot keep the same unit.
      */
+    public static String nextUnitMode(String current){
+        if("strict".equals(current)) return "force";
+        if("force".equals(current)) return "normal";
+        return "strict";
+    }
+
+    public static String normalizeUnitMode(String raw){
+        if("strict".equals(raw) || "force".equals(raw)) return raw;
+        return "normal";
+    }
+
+    public static String unitModeLabel(String mode){
+        String m = normalizeUnitMode(mode);
+        if("strict".equals(m)) return text("unit.mode.strict", "Strict");
+        if("force".equals(m)) return text("unit.mode.force", "Force");
+        return text("unit.mode.normal", "Normal");
+    }
+
     public static class UnitBindStatement extends SugarStatement{
         public String type = "@poly";
         public String variable = "unit";
+        public String mode = "normal";
 
         @Override
         public void build(Table table){
-            table.add(text("unit.bind", "control one")).self(c -> hint(c, "unit.bind"));
-            field(table, type, value -> type = value).width(90f);
-            table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
-            field(table, variable, value -> variable = value).width(80f);
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("unit.bind", "control one")).self(c -> hint(c, "unit.bind"));
+                    field(row1, type, value -> type = value).width(84f);
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("unit.as", "as")).self(c -> hint(c, "unit.as"));
+                    field(row2, variable, value -> variable = value).width(76f);
+                    row2.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                        mode = nextUnitMode(mode);
+                    }).height(36f).minWidth(54f).padLeft(6f).color(table.color);
+                }).left().padTop(2f);
+            }else{
+                table.add(text("unit.bind", "control one")).self(c -> hint(c, "unit.bind"));
+                field(table, type, value -> type = value).width(90f);
+                table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
+                field(table, variable, value -> variable = value).width(80f);
+                table.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                    mode = nextUnitMode(mode);
+                }).height(38f).minWidth(56f).padLeft(6f).color(table.color);
+            }
         }
 
         @Override public String name(){ return cardText("unit.bind", "Control One Unit"); }
@@ -1272,6 +1566,8 @@ public final class SugarStatements{
         @Override public String searchTerms(){ return "ubind flag unit poly"; }
         @Override public void write(StringBuilder out){
             out.append("unitbind ").append(type).append(' ').append(variable);
+            String m = normalizeUnitMode(mode);
+            if(!"normal".equals(m)) out.append(' ').append(m);
         }
     }
 
@@ -1284,13 +1580,35 @@ public final class SugarStatements{
     public static class UnitNextStatement extends SugarStatement{
         public String type = "@poly";
         public String variable = "unit";
+        public String mode = "normal";
 
         @Override
         public void build(Table table){
-            table.add(text("unit.next", "control next idle")).self(c -> hint(c, "unit.next"));
-            field(table, type, value -> type = value).width(90f);
-            table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
-            field(table, variable, value -> variable = value).width(80f);
+            if(SugarCanvas.compactStatementLayout()){
+                table.table(row1 -> {
+                    row1.setColor(table.color);
+                    row1.left();
+                    row1.add(text("unit.next", "control next idle")).self(c -> hint(c, "unit.next"));
+                    field(row1, type, value -> type = value).width(84f);
+                }).left().row();
+                table.table(row2 -> {
+                    row2.setColor(table.color);
+                    row2.left();
+                    row2.add(text("unit.as", "as")).self(c -> hint(c, "unit.as"));
+                    field(row2, variable, value -> variable = value).width(76f);
+                    row2.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                        mode = nextUnitMode(mode);
+                    }).height(36f).minWidth(54f).padLeft(6f).color(table.color);
+                }).left().padTop(2f);
+            }else{
+                table.add(text("unit.next", "control next idle")).self(c -> hint(c, "unit.next"));
+                field(table, type, value -> type = value).width(90f);
+                table.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
+                field(table, variable, value -> variable = value).width(80f);
+                table.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                    mode = nextUnitMode(mode);
+                }).height(38f).minWidth(56f).padLeft(6f).color(table.color);
+            }
         }
 
         @Override public String name(){ return cardText("unit.next", "Control Next Idle Unit"); }
@@ -1298,6 +1616,8 @@ public final class SugarStatements{
         @Override public String searchTerms(){ return "ubind flag idle unit"; }
         @Override public void write(StringBuilder out){
             out.append("unitnext ").append(type).append(' ').append(variable);
+            String m = normalizeUnitMode(mode);
+            if(!"normal".equals(m)) out.append(' ').append(m);
         }
     }
 
@@ -1311,18 +1631,44 @@ public final class SugarStatements{
         public String count = "1";
         public String type = "@poly";
         public String variable = "unit";
+        public String mode = "normal";
 
         @Override
         public void build(Table table){
             table.table(content -> {
+                content.setColor(table.color);
                 content.left();
-                content.add(text("unit.for", "control")).self(c -> hint(c, "unit.for"));
-                field(content, count, value -> count = value).width(50f);
-                content.add(text("unit.for.of", "of")).padLeft(6f);
-                field(content, type, value -> type = value).width(90f);
-                content.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
-                field(content, variable, value -> variable = value).width(80f);
-                foldControl(content);
+                if(SugarCanvas.compactStatementLayout()){
+                    content.table(row1 -> {
+                        row1.setColor(table.color);
+                        row1.left();
+                        row1.add(text("unit.for", "control")).self(c -> hint(c, "unit.for"));
+                        field(row1, count, value -> count = value).width(48f);
+                        row1.add(text("unit.for.of", "of")).padLeft(4f);
+                        field(row1, type, value -> type = value).width(84f);
+                    }).left().row();
+                    content.table(row2 -> {
+                        row2.setColor(table.color);
+                        row2.left();
+                        row2.add(text("unit.as", "as")).self(c -> hint(c, "unit.as"));
+                        field(row2, variable, value -> variable = value).width(76f);
+                        row2.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                            mode = nextUnitMode(mode);
+                        }).height(36f).minWidth(54f).padLeft(6f).color(table.color);
+                        foldControl(row2);
+                    }).left().padTop(2f);
+                }else{
+                    content.add(text("unit.for", "control")).self(c -> hint(c, "unit.for"));
+                    field(content, count, value -> count = value).width(50f);
+                    content.add(text("unit.for.of", "of")).padLeft(6f);
+                    field(content, type, value -> type = value).width(90f);
+                    content.add(text("unit.as", "as")).padLeft(6f).self(c -> hint(c, "unit.as"));
+                    field(content, variable, value -> variable = value).width(80f);
+                    content.button(b -> b.label(() -> unitModeLabel(mode)), mindustry.ui.Styles.logict, () -> {
+                        mode = nextUnitMode(mode);
+                    }).height(38f).minWidth(56f).padLeft(6f).color(table.color);
+                    foldControl(content);
+                }
             }).growX().fillX().left();
         }
 
@@ -1332,6 +1678,8 @@ public final class SugarStatements{
         @Override public void write(StringBuilder out){
             out.append(collapsed ? "unitforc " : "unitfor ").append(count).append(' ')
                 .append(type).append(' ').append(variable).append(' ').append(destIndex);
+            String m = normalizeUnitMode(mode);
+            if(!"normal".equals(m)) out.append(' ').append(m);
         }
     }
 
@@ -1593,6 +1941,7 @@ public final class SugarStatements{
         UnitBindStatement result = new UnitBindStatement();
         result.type = requireToken("unitbind", tokens, 1);
         result.variable = requireToken("unitbind", tokens, 2);
+        if(tokens.length > 3) result.mode = normalizeUnitMode(tokens[3]);
         return result;
     }
 
@@ -1600,6 +1949,7 @@ public final class SugarStatements{
         UnitNextStatement result = new UnitNextStatement();
         result.type = requireToken("unitnext", tokens, 1);
         result.variable = requireToken("unitnext", tokens, 2);
+        if(tokens.length > 3) result.mode = normalizeUnitMode(tokens[3]);
         return result;
     }
 
@@ -1619,6 +1969,7 @@ public final class SugarStatements{
         result.type = requireToken("unitfor", tokens, 2);
         result.variable = requireToken("unitfor", tokens, 3);
         result.destIndex = parseDestIndex(requireToken("unitfor", tokens, 4));
+        if(tokens.length > 5) result.mode = normalizeUnitMode(tokens[5]);
         result.collapsed = collapsed;
         return result;
     }
@@ -1837,6 +2188,34 @@ public final class SugarStatements{
         SpanStatement result = new SpanStatement();
         result.name = optionalValue(tokenAt(tokens, 1));
         result.expr = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
+        return result;
+    }
+
+    public static LStatement parseUnitPool(String[] tokens){
+        UnitPoolStatement result = new UnitPoolStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.size = optionalValue(tokenAt(tokens, 2));
+        String kind = optionalValue(tokenAt(tokens, 3));
+        result.valueMode = "value".equals(kind);
+        String tm = optionalValue(tokenAt(tokens, 4));
+        result.rawTable = !"bounds".equals(tm);
+        return result;
+    }
+
+    public static LStatement parseUnitPoolOp(String[] tokens){
+        UnitPoolOpStatement result = new UnitPoolOpStatement();
+        result.pool = optionalValue(tokenAt(tokens, 1));
+        result.op = UnitPoolOpStatement.sanitizeOp(optionalValue(tokenAt(tokens, 2)));
+        result.arg1 = optionalValue(tokenAt(tokens, 3));
+        result.arg2 = optionalValue(tokenAt(tokens, 4));
+        result.result = optionalValue(tokenAt(tokens, 5));
+        return result;
+    }
+
+    public static LStatement parseFlagLayout(String[] tokens){
+        FlagLayoutStatement result = new FlagLayoutStatement();
+        result.name = optionalValue(tokenAt(tokens, 1));
+        result.spec = unescapeQuoted(stripQuotes(tokenAt(tokens, 2)));
         return result;
     }
 

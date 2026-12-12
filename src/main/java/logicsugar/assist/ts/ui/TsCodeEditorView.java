@@ -39,9 +39,13 @@ public class TsCodeEditorView extends Table{
     private final CodeGutter gutter;
     private final ScrollPane scrollPane;
     private final TsDiagnosticsPanel diagnosticsPanel;
+    private final Table diagnosticsSlot = new Table();
     private final TsAutocompletePopup popup;
     private final TsMobileCompletionBar mobileCompletionBar;
     private final Table mobileCompletionSlot = new Table();
+    private final Table mobileSelectionSlot = new Table();
+    private final Table mobileSelectionBar = new Table();
+    private boolean mobileSelectionBarShown = false;
     private final TsMobileSymbolBar mobileSymbolBar;
     private final DiagnosticStripe diagnosticStripe;
     public arc.func.Boolc onImeVisibilityChanged;
@@ -51,8 +55,13 @@ public class TsCodeEditorView extends Table{
     private final Table findSlot = new Table();
     private final Table findBar;
     private final arc.scene.ui.TextField findField;
+    private final arc.scene.ui.TextField replaceField;
+    private final Table replaceSlot = new Table();
+    private final Table replaceRow;
+    private final arc.scene.ui.ImageButton replaceToggleBtn;
     private final arc.scene.ui.Label findCountLabel;
     private boolean findVisible = false;
+    private boolean replaceVisible = false;
     private int[] findMatches = new int[0];
     private int findActiveIndex = -1;
     private final java.util.Deque<Integer> undoCarets = new java.util.ArrayDeque<>();
@@ -74,12 +83,12 @@ public class TsCodeEditorView extends Table{
         @Override public float getMaxHeight(){ return lastImeBottomPad; }
     };
     private MobileImeBridge.Client findImeClient;
+    private MobileImeBridge.Client replaceImeClient;
     private final TsAssistScheduler.Listener cachedSchedulerListener = schedulerListener();
 
     public TsCodeEditorView(){
-        if(mindustry.Vars.mobile && mindustry.gen.Tex.whiteui != null){
-            setBackground(((arc.scene.style.TextureRegionDrawable)mindustry.gen.Tex.whiteui)
-                .tint(arc.graphics.Color.valueOf("141518")));
+        if(mindustry.Vars.mobile){
+            setBackground(RustwrightTheme.solid(RustwrightTheme.BG_CANVAS));
         }else{
             setBackground(Styles.black8);
         }
@@ -88,14 +97,16 @@ public class TsCodeEditorView extends Table{
         scrollPane = new ScrollPane(codeArea, Styles.smallPane);
         scrollPane.setFadeScrollBars(false);
         scrollPane.setScrollingDisabled(false, false);
-        if(!mindustry.Vars.mobile) scrollPane.setFlickScroll(false);
+        // CodeTextArea handles direct 1:1 touch scroll + inertial fling + long-press selection on mobile
+        scrollPane.setFlickScroll(false);
         codeArea.setHostScrollPane(scrollPane);
 
         gutter = new CodeGutter(codeArea, scrollPane);
 
         diagnosticsPanel = new TsDiagnosticsPanel(diag -> {
-            codeArea.jumpToDiagnostic(diag.line, diag.column, diag.endColumn, true);
+            arc.Core.app.post(() -> codeArea.jumpToDiagnostic(diag.line, diag.column, diag.endColumn, true));
         });
+        diagnosticsPanel.setOnLayoutChanged(this::syncDiagnosticsSlot);
 
         popup = new TsAutocompletePopup(item -> {
             codeArea.applyCompletion(item);
@@ -106,6 +117,7 @@ public class TsCodeEditorView extends Table{
             codeArea.applyCompletion(item);
             codeArea.keepMobileImeAlive();
         }, this::syncMobileCompletionSlot);
+        mobileCompletionBar.setImeHooks(codeArea::endMobileIme, codeArea::keepMobileImeAlive);
 
         mobileSymbolBar = new TsMobileSymbolBar(new TsMobileSymbolBar.Callbacks(){
             @Override
@@ -113,13 +125,25 @@ public class TsCodeEditorView extends Table{
                 if(mobileCompletionBar.isShowing()){
                     mobileCompletionBar.commitSelected();
                 }else{
-                    codeArea.insertText("  ", 0);
+                    codeArea.smartMobileTab();
                 }
             }
 
             @Override
             public void onInsert(String text, int cursorBack){
-                codeArea.insertText(text, cursorBack);
+                if(mobileCompletionBar.isShowing()) mobileCompletionBar.hideBar();
+                codeArea.insertMobileSymbol(text, cursorBack);
+            }
+
+            @Override
+            public void onMoveCursor(int delta){
+                codeArea.moveCursorBy(delta);
+            }
+
+            @Override
+            public void onMultiRowToggled(boolean multiRow){
+                codeArea.ensureCursorVisible();
+                codeArea.keepMobileImeAlive();
             }
         }, mobileCompletionBar::isShowing);
 
@@ -145,11 +169,21 @@ public class TsCodeEditorView extends Table{
             }
         });
 
-        // Collapsible Ctrl+F Find bar
+        // Collapsible Ctrl+F / Ctrl+H Find & Replace bar
         findBar = new Table(Styles.black8);
-        findBar.left().margin(4f, 8f, 4f, 8f);
-        findField = createInlineFindField();
+        findBar.left().margin(4f, mindustry.Vars.mobile ? 6f : 8f, 4f, mindustry.Vars.mobile ? 6f : 8f);
+        findField = createInlineBarField(
+            text -> runFind(text, true),
+            () -> navigateFind(Core.input.shift() ? -1 : 1),
+            true
+        );
         findField.setMessageText(logicsugar.assist.L10n.text("logicsugar.ts.find.placeholder", "Find in code..."));
+        replaceField = createInlineBarField(
+            null,
+            this::replaceCurrent,
+            false
+        );
+        replaceField.setMessageText(logicsugar.assist.L10n.text("logicsugar.ts.replace.placeholder", "Replace with..."));
         findCountLabel = new arc.scene.ui.Label("0/0", Styles.defaultLabel);
         findCountLabel.setFontScale(0.82f);
         findCountLabel.setColor(mindustry.graphics.Pal.lightishGray);
@@ -167,19 +201,63 @@ public class TsCodeEditorView extends Table{
                 return false;
             }
         });
-        findBar.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(18f).padRight(6f);
-        if(mindustry.Vars.mobile){
-            findBar.add(findField).growX().minWidth(80f).height(30f).padRight(6f);
-        }else{
-            findBar.add(findField).width(260f).height(30f).padRight(8f);
-        }
-        findBar.add(findCountLabel).minWidth(40f).padRight(6f);
-        findBar.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(28f).padRight(2f);
-        findBar.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(28f).padRight(4f);
-        if(!mindustry.Vars.mobile) findBar.add().growX();
-        findBar.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(28f);
+        replaceField.addListener(new arc.scene.event.InputListener(){
+            @Override public boolean keyDown(arc.scene.event.InputEvent event, arc.input.KeyCode keycode){
+                if(keycode == arc.input.KeyCode.enter){
+                    replaceCurrent();
+                    return true;
+                }
+                if(keycode == arc.input.KeyCode.escape){
+                    closeFindBar();
+                    return true;
+                }
+                return false;
+            }
+        });
 
-        add(findSlot).growX().row();
+        replaceToggleBtn = new arc.scene.ui.ImageButton(mindustry.gen.Icon.editSmall, Styles.clearNonei);
+        replaceToggleBtn.clicked(() -> setReplaceVisible(!replaceVisible, true));
+        updateReplaceToggleVisual();
+
+        boolean mobileBar = mindustry.Vars.mobile;
+        float barIconSize = mobileBar ? 16f : 18f;
+        float barBtnSize = mobileBar ? 26f : 28f;
+
+        Table findRow = new Table();
+        findRow.left();
+        findRow.image(mindustry.gen.Icon.zoomSmall).color(mindustry.graphics.Pal.accent).size(barIconSize).padRight(mobileBar ? 4f : 6f);
+        if(mobileBar){
+            findRow.add(findField).growX().minWidth(40f).height(30f).padRight(4f);
+        }else{
+            findRow.add(findField).width(260f).height(30f).padRight(8f);
+        }
+        findRow.add(findCountLabel).minWidth(mobileBar ? 30f : 36f).padRight(mobileBar ? 2f : 4f);
+        findRow.button(mindustry.gen.Icon.upSmall, Styles.clearNonei, () -> navigateFind(-1)).size(barBtnSize).padRight(2f);
+        findRow.button(mindustry.gen.Icon.downSmall, Styles.clearNonei, () -> navigateFind(1)).size(barBtnSize).padRight(2f);
+        findRow.add(replaceToggleBtn).size(barBtnSize).padRight(2f);
+        if(!mobileBar) findRow.add().growX();
+        findRow.button(mindustry.gen.Icon.cancelSmall, Styles.clearNonei, this::closeFindBar).size(barBtnSize);
+
+        replaceRow = new Table();
+        replaceRow.left().marginTop(4f);
+        replaceRow.image(mindustry.gen.Icon.editSmall).color(mindustry.graphics.Pal.accent).size(barIconSize).padRight(mobileBar ? 4f : 6f);
+        if(mobileBar){
+            replaceRow.add(replaceField).growX().minWidth(40f).height(30f).padRight(4f);
+        }else{
+            replaceRow.add(replaceField).width(260f).height(30f).padRight(8f);
+        }
+        arc.scene.ui.Button replaceOneBtn = createFindBarActionBtn(
+            logicsugar.assist.L10n.text("logicsugar.ts.replace.one", "Replace"), this::replaceCurrent);
+        arc.scene.ui.Button replaceAllBtn = createFindBarActionBtn(
+            logicsugar.assist.L10n.text("logicsugar.ts.replace.all", "All"), this::replaceAllMatches);
+        replaceRow.add(replaceOneBtn).height(30f).padRight(4f);
+        replaceRow.add(replaceAllBtn).height(30f);
+        if(!mobileBar) replaceRow.add().growX();
+
+        findBar.add(findRow).growX().minWidth(0f).row();
+        findBar.add(replaceSlot).growX().minWidth(0f);
+
+        add(findSlot).growX().minWidth(0f).row();
         add(mobileCompletionSlot).growX().minWidth(0f).row();
 
         // Main horizontal split: gutter + scrollable code area + right-edge diagnostic stripe + quick guide
@@ -190,11 +268,13 @@ public class TsCodeEditorView extends Table{
             main.add(guideSlot).growY();
         }).grow().minWidth(0f).row();
 
-        // Bottom collapsible Problems panel
-        add(diagnosticsPanel).growX().minWidth(0f).row();
+        // Bottom collapsible Problems drawer (0dp when clean & collapsed; 1-row bar when issues exist)
+        add(diagnosticsSlot).growX().minWidth(0f).row();
 
-        // Mobile keyboard-docked Tab & symbol accessory bar (pinned directly above soft keyboard)
+        // Mobile keyboard-docked selection action strip & Tab/symbol accessory bar
         if(mindustry.Vars.mobile){
+            buildMobileSelectionBar();
+            add(mobileSelectionSlot).growX().minWidth(0f).row();
             add(mobileSymbolBar).growX().minWidth(0f).row();
             add(imeSpacer).growX().minWidth(0f);
         }
@@ -223,7 +303,13 @@ public class TsCodeEditorView extends Table{
         codeArea.onCharTyped = ch -> {
             if(TsCompletionEngine.shouldAutoTrigger(codeArea.getText(), codeArea.getCursorPosition(), ch, codeArea.getHighlightTokens())){
                 refreshAutocomplete(false);
-            }else if(popup.isShowing()){
+            }else if(isPopupShowing()){
+                refreshAutocomplete(false);
+            }
+        };
+
+        codeArea.onImeTextChanged = () -> {
+            if(isPopupShowing()){
                 refreshAutocomplete(false);
             }
         };
@@ -231,6 +317,7 @@ public class TsCodeEditorView extends Table{
         codeArea.onTriggerAutocomplete = () -> refreshAutocomplete(true);
 
         codeArea.onCaretMoved = () -> {
+            syncMobileSelectionBar();
             if(statusListener != null){
                 statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
             }
@@ -238,6 +325,7 @@ public class TsCodeEditorView extends Table{
 
         codeArea.onUndoRequested = this::undo;
         codeArea.onOpenFind = this::openFindBar;
+        codeArea.onOpenReplace = this::openReplaceBar;
         codeArea.onRedoRequested = this::redo;
         codeArea.onCtrlClick = this::openGuideAt;
         codeArea.onFontScaleChanged = scale -> {
@@ -261,7 +349,8 @@ public class TsCodeEditorView extends Table{
     public void openFindBar(){
         findVisible = true;
         findSlot.clearChildren();
-        findSlot.add(findBar).growX().height(38f);
+        findSlot.add(findBar).growX().minWidth(0f);
+        syncReplaceRow();
         String sel = codeArea.getSelection();
         if(sel != null && !sel.isEmpty() && sel.indexOf('\n') < 0 && sel.length() <= 60){
             findField.setText(sel);
@@ -269,6 +358,39 @@ public class TsCodeEditorView extends Table{
         runFind(findField.getText(), false);
         if(Core.scene != null) Core.scene.setKeyboardFocus(findField);
         invalidateHierarchy();
+    }
+
+    public void openReplaceBar(){
+        replaceVisible = true;
+        openFindBar();
+        if(Core.scene != null){
+            String q = findField.getText();
+            Core.scene.setKeyboardFocus(q != null && !q.isEmpty() ? replaceField : findField);
+        }
+    }
+
+    private void setReplaceVisible(boolean visible, boolean focusReplace){
+        replaceVisible = visible;
+        syncReplaceRow();
+        if(visible && focusReplace && Core.scene != null){
+            Core.scene.setKeyboardFocus(replaceField);
+        }
+        invalidateHierarchy();
+    }
+
+    private void syncReplaceRow(){
+        replaceSlot.clearChildren();
+        if(replaceVisible){
+            replaceSlot.add(replaceRow).growX().minWidth(0f);
+        }
+        updateReplaceToggleVisual();
+        findBar.invalidateHierarchy();
+    }
+
+    private void updateReplaceToggleVisual(){
+        if(replaceToggleBtn == null) return;
+        replaceToggleBtn.getImage().setColor(replaceVisible
+            ? mindustry.graphics.Pal.accent : mindustry.graphics.Pal.lightishGray);
     }
 
     public void closeFindBar(){
@@ -282,6 +404,10 @@ public class TsCodeEditorView extends Table{
     }
 
     private void runFind(String query, boolean jumpToFirst){
+        runFindFrom(query, codeArea.getCursorPosition(), jumpToFirst);
+    }
+
+    private void runFindFrom(String query, int fromOffset, boolean jumpToFirst){
         if(query == null || query.isEmpty()){
             findMatches = new int[0];
             findActiveIndex = -1;
@@ -289,32 +415,79 @@ public class TsCodeEditorView extends Table{
             codeArea.setFindHighlights(findMatches, 0, -1);
             return;
         }
-        String text = codeArea.getText();
-        String loText = text.toLowerCase(java.util.Locale.ROOT);
-        String loQ = query.toLowerCase(java.util.Locale.ROOT);
-        java.util.List<Integer> list = new java.util.ArrayList<>();
-        int idx = 0;
-        while((idx = loText.indexOf(loQ, idx)) >= 0){
-            list.add(idx);
-            idx += Math.max(1, loQ.length());
-        }
-        findMatches = new int[list.size()];
-        for(int i = 0; i < list.size(); i++) findMatches[i] = list.get(i);
+        findMatches = TsFindReplace.findAllMatches(codeArea.getText(), query);
         if(findMatches.length == 0){
             findActiveIndex = -1;
             findCountLabel.setText("0/0");
             codeArea.setFindHighlights(findMatches, query.length(), -1);
             return;
         }
-        int caret = codeArea.getCursorPosition();
         findActiveIndex = 0;
         for(int i = 0; i < findMatches.length; i++){
-            if(findMatches[i] >= caret){ findActiveIndex = i; break; }
+            if(findMatches[i] >= fromOffset){ findActiveIndex = i; break; }
         }
         findCountLabel.setText((findActiveIndex + 1) + "/" + findMatches.length);
         codeArea.setFindHighlights(findMatches, query.length(), findActiveIndex);
         if(jumpToFirst){
             jumpToFindMatch(findActiveIndex, query.length());
+        }
+    }
+
+    private void applyReplacedText(TsFindReplace.Result result){
+        int prevCaret = codeArea.getCursorPosition();
+        applyingHistory = true;
+        try{
+            codeArea.setCodeText(result.text);
+            int clamped = Math.max(0, Math.min(result.cursorPos, result.text.length()));
+            codeArea.clearSelection();
+            codeArea.setCursorPosition(clamped);
+        }finally{
+            applyingHistory = false;
+        }
+        undoCarets.push(prevCaret);
+        if(undoCarets.size() > 200) undoCarets.removeLast();
+        redoCarets.clear();
+        history.record(result.text);
+        setDirty(true);
+        scheduler.onDocumentEdited(result.text, Time.millis());
+        if(statusListener != null){
+            statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+        }
+    }
+
+    private void replaceCurrent(){
+        String q = findField.getText();
+        if(q == null || q.isEmpty()) return;
+        if(findMatches.length == 0 || findActiveIndex < 0 || findActiveIndex >= findMatches.length){
+            runFind(q, true);
+            if(findMatches.length == 0 || findActiveIndex < 0) return;
+        }
+        int matchStart = findMatches[findActiveIndex];
+        String rep = replaceField.getText();
+        TsFindReplace.Result res = TsFindReplace.replaceAt(codeArea.getText(), q, rep, matchStart);
+        if(res.replacedCount <= 0){
+            runFind(q, true);
+            return;
+        }
+        applyReplacedText(res);
+        runFindFrom(q, res.cursorPos, true);
+    }
+
+    private void replaceAllMatches(){
+        String q = findField.getText();
+        if(q == null || q.isEmpty()) return;
+        String rep = replaceField.getText();
+        TsFindReplace.Result res = TsFindReplace.replaceAll(codeArea.getText(), q, rep);
+        if(res.replacedCount <= 0){
+            runFind(q, false);
+            return;
+        }
+        applyReplacedText(res);
+        runFindFrom(q, res.cursorPos, false);
+        if(mindustry.Vars.ui != null){
+            mindustry.Vars.ui.showInfoFade(
+                logicsugar.assist.L10n.text("logicsugar.ts.replace.done", "Replaced {0} match(es)").replace("{0}", String.valueOf(res.replacedCount))
+            );
         }
     }
 
@@ -386,6 +559,8 @@ public class TsCodeEditorView extends Table{
         scheduler.runNow(safe, aCtx, cCtx, cachedSchedulerListener);
     }
 
+    public int getCurrentLineOneBased(){ return codeArea != null ? codeArea.getCurrentLineOneBased() : 1; }
+
     public String getCode(){
         return codeArea.getText();
     }
@@ -410,6 +585,17 @@ public class TsCodeEditorView extends Table{
         return codeArea.getCodeLineSpacingPercent();
     }
 
+    public void pasteFromClipboard(){
+        codeArea.pasteFromClipboard();
+    }
+
+    public void selectAllCode(){
+        codeArea.selectAll();
+        focusEditor();
+        syncMobileSelectionBar();
+        if(codeArea.onCaretMoved != null) codeArea.onCaretMoved.run();
+    }
+
     public void focusEditor(){
         if(Core.scene != null){
             Core.scene.setKeyboardFocus(codeArea);
@@ -425,10 +611,91 @@ public class TsCodeEditorView extends Table{
         return mindustry.Vars.mobile ? mobileCompletionBar.isShowing() : popup.isShowing();
     }
 
+    private void buildMobileSelectionBar(){
+        mobileSelectionBar.name = "mobileSelectionBar";
+        mobileSelectionBar.clearChildren();
+        mobileSelectionBar.setBackground(RustwrightTheme.solid(RustwrightTheme.BG_STRIP));
+        mobileSelectionBar.left().margin(3f, 8f, 3f, 8f);
+        arc.scene.style.Drawable pillBg = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 6, 1f);
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.all", "Select All"), () -> {
+            codeArea.selectAll();
+            if(codeArea.onCaretMoved != null) codeArea.onCaretMoved.run();
+            if(MobileImeBridge.get().isActiveClient(codeArea)) codeArea.keepMobileImeAlive();
+        });
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.copy", "Copy"), () -> {
+            codeArea.copySelectionToClipboard();
+            codeArea.clearSelection();
+            codeArea.keepMobileImeAlive();
+            if(mindustry.Vars.ui != null){
+                mindustry.Vars.ui.showInfoFade(logicsugar.assist.L10n.text("logicsugar.ts.sel.copied", "Copied"));
+            }
+        });
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.cut", "Cut"), () -> {
+            codeArea.cutSelectionToClipboard();
+        });
+        addSelActionBtn(mobileSelectionBar, pillBg, logicsugar.assist.L10n.text("logicsugar.ts.sel.paste", "Paste"), () -> {
+            codeArea.pasteFromClipboard();
+        });
+    }
+
+    private static arc.scene.ui.Button createFindBarActionBtn(String text, Runnable action){
+        arc.scene.ui.Button.ButtonStyle st = new arc.scene.ui.Button.ButtonStyle(Styles.cleart);
+        st.up = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.BORDER_CARD, 5, 1f);
+        st.over = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, 5, 1f);
+        st.down = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, 5, 1f);
+        arc.scene.ui.Button btn = new arc.scene.ui.Button(st);
+        arc.scene.ui.Label lbl = new arc.scene.ui.Label(text, Styles.defaultLabel);
+        lbl.setFontScale(0.80f);
+        lbl.setColor(RustwrightTheme.TEXT_PRIMARY);
+        lbl.setWrap(false);
+        lbl.setAlignment(arc.util.Align.center);
+        btn.center();
+        btn.add(lbl).center().pad(0f, mindustry.Vars.mobile ? 8f : 10f, 0f, mindustry.Vars.mobile ? 8f : 10f);
+        btn.clicked(action);
+        return btn;
+    }
+
+    private static void addSelActionBtn(Table bar, arc.scene.style.Drawable bg, String text, Runnable action){
+        arc.scene.ui.Button.ButtonStyle st = new arc.scene.ui.Button.ButtonStyle(Styles.cleart);
+        st.up = bg;
+        st.over = bg;
+        st.down = RustwrightTheme.roundRect(RustwrightTheme.BG_PILL, RustwrightTheme.ACCENT_BLUE, 5, 1);
+        arc.scene.ui.Button btn = new arc.scene.ui.Button(st);
+        arc.scene.ui.Label lbl = new arc.scene.ui.Label(text, Styles.defaultLabel);
+        lbl.setFontScale(0.80f);
+        lbl.setColor(RustwrightTheme.TEXT_PRIMARY);
+        lbl.setWrap(false);
+        btn.add(lbl).pad(2f, 10f, 2f, 10f);
+        btn.clicked(action);
+        bar.add(btn).height(30f).padRight(6f);
+    }
+
+    private void syncMobileSelectionBar(){
+        boolean show = mindustry.Vars.mobile && codeArea.hasSel();
+        if(show == mobileSelectionBarShown) return;
+        mobileSelectionBarShown = show;
+        if(show && diagnosticsPanel.isExpanded()){
+            diagnosticsPanel.setExpanded(false);
+        }
+        mobileSelectionSlot.clearChildren();
+        if(show){
+            mobileSelectionSlot.add(mobileSelectionBar).growX().minWidth(0f).height(36f);
+        }
+        invalidateHierarchy();
+    }
+
     private void syncMobileCompletionSlot(){
         mobileCompletionSlot.clearChildren();
         if(mobileCompletionBar.isShowing()){
             mobileCompletionSlot.add(mobileCompletionBar).growX().minWidth(0f);
+        }
+        invalidateHierarchy();
+    }
+
+    private void syncDiagnosticsSlot(){
+        diagnosticsSlot.clearChildren();
+        if(diagnosticsPanel.isExpanded() || diagnosticsPanel.hasIssues()){
+            diagnosticsSlot.add(diagnosticsPanel).growX().minWidth(0f);
         }
         invalidateHierarchy();
     }
@@ -455,6 +722,14 @@ public class TsCodeEditorView extends Table{
             setDirty(true);
             scheduler.onDocumentEdited(formatted, Time.millis());
         }
+    }
+
+    public boolean canUndo(){
+        return history.canUndo();
+    }
+
+    public boolean canRedo(){
+        return history.canRedo();
     }
 
     public void undo(){
@@ -511,7 +786,7 @@ public class TsCodeEditorView extends Table{
         for(TsDiagnostic d : diags){
             if(d.severity == TsDiagnostic.Severity.ERROR){
                 diagnosticsPanel.setExpanded(true);
-                codeArea.jumpToDiagnostic(d.line, d.column, d.endColumn, true);
+                codeArea.jumpToDiagnostic(d.line, d.column, d.endColumn, !mindustry.Vars.mobile);
                 return;
             }
         }
@@ -521,6 +796,7 @@ public class TsCodeEditorView extends Table{
     public void act(float delta){
         super.act(delta);
         if(!visible) return;
+        syncMobileSelectionBar();
         // Hide popup if user scrolled or focus left codeArea
         if(popup.isShowing()){
             float sy = scrollPane.getVisualScrollY();
@@ -547,7 +823,15 @@ public class TsCodeEditorView extends Table{
             codeArea.getText(), codeArea.getCursorPosition(), scheduler.latestFast(), aCtx, forced);
         if(mindustry.Vars.mobile){
             popup.hidePopup();
-            mobileCompletionBar.show(items, codeArea.getCurrentLineOneBased(), forced);
+            String query = "";
+            if(!items.isEmpty()){
+                TsCompletionItem first = items.get(0);
+                String full = codeArea.getText();
+                int s = Math.max(0, Math.min(first.replaceStart, full.length()));
+                int e = Math.max(s, Math.min(codeArea.getCursorPosition(), full.length()));
+                query = full.substring(s, e);
+            }
+            mobileCompletionBar.show(items, codeArea.getCurrentLineOneBased(), forced, query);
             return;
         }
         if(items.isEmpty()){
@@ -566,7 +850,7 @@ public class TsCodeEditorView extends Table{
 
     private void applyDiagnostics(List<TsDiagnostic> diags){
         codeArea.setDiagnostics(diags);
-        diagnosticsPanel.setDiagnostics(diags);
+        diagnosticsPanel.setDiagnostics(diags, codeArea.getText());
         diagnosticStripe.setDiagnostics(diags);
     }
 
@@ -595,17 +879,21 @@ public class TsCodeEditorView extends Table{
         };
     }
 
-    private arc.scene.ui.TextField createInlineFindField(){
-        class InlineFindField extends arc.scene.ui.TextField implements MobileImeBridge.Client{
+    private arc.scene.ui.TextField createInlineBarField(
+        arc.func.Cons<String> onImeTextChanged,
+        Runnable onImeAction,
+        boolean isFindField
+    ){
+        class InlineBarField extends arc.scene.ui.TextField implements MobileImeBridge.Client{
             private boolean syncingFromIme;
 
-            InlineFindField(){
+            InlineBarField(){
                 super("", Styles.nodeField);
                 addListener(new arc.scene.event.FocusListener(){
                     @Override
                     public void keyboardFocusChanged(FocusEvent event, arc.scene.Element actor, boolean focused){
                         if(!focused && MobileImeBridge.get().isAvailable()){
-                            MobileImeBridge.get().end(InlineFindField.this);
+                            MobileImeBridge.get().end(InlineBarField.this);
                         }
                     }
                 });
@@ -614,8 +902,8 @@ public class TsCodeEditorView extends Table{
                     public boolean touchDown(InputEvent event, float x, float y, int pointer, arc.input.KeyCode button){
                         hasInputDialog = MobileImeBridge.get().isAvailable();
                         if(pointer == 0 && MobileImeBridge.get().isAvailable()){
-                            if(Core.scene != null) Core.scene.setKeyboardFocus(InlineFindField.this);
-                            MobileImeBridge.get().begin(InlineFindField.this);
+                            if(Core.scene != null) Core.scene.setKeyboardFocus(InlineBarField.this);
+                            MobileImeBridge.get().begin(InlineBarField.this);
                         }
                         return false;
                     }
@@ -624,7 +912,7 @@ public class TsCodeEditorView extends Table{
 
             @Override
             public void addInputDialog(){
-                // Disable Arc modal mobile AlertDialog for find bar as well.
+                // Disable Arc modal mobile AlertDialog for find/replace bar as well.
             }
 
             @Override public String imeText(){ return getText(); }
@@ -645,7 +933,7 @@ public class TsCodeEditorView extends Table{
                 try{
                     if(!safe.equals(getText())){
                         setText(safe);
-                        runFind(safe, true);
+                        if(onImeTextChanged != null) onImeTextChanged.get(safe);
                     }
                     int len = safe.length();
                     int s0 = Math.max(0, Math.min(selStart, len));
@@ -659,11 +947,15 @@ public class TsCodeEditorView extends Table{
 
             @Override
             public void imeAction(){
-                navigateFind(Core.input.shift() ? -1 : 1);
+                if(onImeAction != null) onImeAction.run();
             }
         }
-        InlineFindField field = new InlineFindField();
-        this.findImeClient = field;
+        InlineBarField field = new InlineBarField();
+        if(isFindField){
+            this.findImeClient = field;
+        }else{
+            this.replaceImeClient = field;
+        }
         return field;
     }
 
@@ -736,7 +1028,7 @@ public class TsCodeEditorView extends Table{
                 float my = y + height - frac * height - markH * 0.5f;
                 my = Math.max(y, Math.min(y + height - markH, my));
                 arc.graphics.g2d.Draw.color(d.severity == TsDiagnostic.Severity.ERROR
-                    ? mindustry.graphics.Pal.remove : mindustry.graphics.Pal.accent);
+                    ? RustwrightTheme.ERR_RED : RustwrightTheme.WARN_AMBER);
                 mindustry.gen.Tex.whiteui.draw(x, my, width, markH);
             }
             arc.graphics.g2d.Draw.color();
@@ -748,17 +1040,38 @@ public class TsCodeEditorView extends Table{
         if(findImeClient != null && MobileImeBridge.get().isAvailable()){
             MobileImeBridge.get().end(findImeClient);
         }
+        if(replaceImeClient != null && MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().end(replaceImeClient);
+        }
         if(Core.scene != null){
             arc.scene.Element focus = Core.scene.getKeyboardFocus();
-            if(focus == codeArea || focus == findField){
+            if(focus == codeArea || focus == findField || focus == replaceField){
                 Core.scene.setKeyboardFocus(null);
             }
+        }
+        if(lastImeVisible){
+            lastImeVisible = false;
+            if(onImeVisibilityChanged != null) onImeVisibilityChanged.get(false);
         }
         if(lastImeBottomPad > 0f){
             lastImeBottomPad = 0f;
             imeSpacer.invalidateHierarchy();
             invalidateHierarchy();
         }
+    }
+
+    /** Releases editor buffers, undo history, and diagnostic caches when the logic dialog closes. */
+    public void releaseOnHide(){
+        cleanupPopup();
+        history.reset("");
+        undoCarets.clear();
+        redoCarets.clear();
+        findMatches = new int[0];
+        findActiveIndex = -1;
+        dirty = false;
+        codeArea.setDiagnostics(java.util.Collections.emptyList());
+        codeArea.setText("");
+        diagnosticsPanel.setDiagnostics(java.util.Collections.emptyList(), "");
     }
 
     public float getImeSpacerHeight(){

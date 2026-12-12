@@ -532,27 +532,36 @@ public class LogicSugarMod extends Mod{
         if(registered) return;
         registered = true;
 
+        // Advanced flow control (ordered in 6x3 palette rows by frequency)
         LogicIO.allStatements.add(SugarStatements.ForBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitBindStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitNextStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitForBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.UnitFreeStatement::new);
-        LogicIO.allStatements.add(SugarStatements.WhileBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.SwitchBeginStatement::new);
         LogicIO.allStatements.add(SugarStatements.IfBeginStatement::new);
-        LogicIO.allStatements.add(SugarStatements.CaseStatement::new);
-        LogicIO.allStatements.add(SugarStatements.DefaultStatement::new);
         LogicIO.allStatements.add(SugarStatements.ElseIfStatement::new);
+
         LogicIO.allStatements.add(SugarStatements.ElseStatement::new);
         LogicIO.allStatements.add(SugarStatements.BreakStatement::new);
         LogicIO.allStatements.add(SugarStatements.ContinueStatement::new);
-        LogicIO.allStatements.add(SugarStatements.BlockEndStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.SwitchBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.CaseStatement::new);
+        LogicIO.allStatements.add(SugarStatements.DefaultStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.WhileBeginStatement::new);
         LogicIO.allStatements.add(SugarStatements.FuncDefStatement::new);
         LogicIO.allStatements.add(SugarStatements.FuncCallStatement::new);
+
         LogicIO.allStatements.add(SugarStatements.ReturnStatement::new);
+        LogicIO.allStatements.add(SugarStatements.BlockEndStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitBindStatement::new);
+
+        LogicIO.allStatements.add(SugarStatements.UnitNextStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitForBeginStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitFreeStatement::new);
         LogicIO.allStatements.add(SugarStatements.ArrayStatement::new);
         LogicIO.allStatements.add(SugarStatements.MatrixStatement::new);
         LogicIO.allStatements.add(SugarStatements.SpanStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitPoolStatement::new);
+        LogicIO.allStatements.add(SugarStatements.UnitPoolOpStatement::new);
+        LogicIO.allStatements.add(SugarStatements.FlagLayoutStatement::new);
         LogicIO.allStatements.add(SugarStatements.WorkersStatement::new);
         LogicIO.allStatements.add(SugarStatements.SharedStatement::new);
         LogicIO.allStatements.add(SugarStatements.WorkerBeginStatement::new);
@@ -610,10 +619,8 @@ public class LogicSugarMod extends Mod{
         LogicSugarSettings.addAutoDataParallelPref(table);
         LogicSugarSettings.addTsEditorPrefs(table);
         JumpLineColor.buildSettings(table);
-        // Neon 宿主自带统一反馈入口；仅非 bundled 形态在底部追加独立反馈按钮。
-        if(!bekBundled){
-            table.pref(new LogicSugarSettings.FeedbackButtonSetting());
-        }
+        // 反馈入口放在整页最下面：两种形态都必须有，否则聚合用户看不到它。
+        table.pref(new LogicSugarSettings.FeedbackButtonSetting());
         LogicSugarSettings.reflowDescriptions(table);
     }
 }

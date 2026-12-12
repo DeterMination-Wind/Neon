@@ -121,6 +121,7 @@ public final class TsDiagnosticsEngine{
     public static final class DeepResult{
         public final long version;
         public final String sugarCode;
+        public final java.util.Map<Integer, String> labelNamesByIndex;
         public final String compiledMlog;
         public final int instructionCount;
         public final int instructionLimit;
@@ -133,8 +134,17 @@ public final class TsDiagnosticsEngine{
         public DeepResult(long version, String sugarCode, String compiledMlog, int instructionCount,
                           int instructionLimit, boolean overBudget, TsSourceMap sourceMap,
                           List<TsDiagnostic> allDiagnostics){
+            this(version, sugarCode, compiledMlog, instructionCount, instructionLimit, overBudget, sourceMap, allDiagnostics, null);
+        }
+
+        public DeepResult(long version, String sugarCode, String compiledMlog, int instructionCount,
+                          int instructionLimit, boolean overBudget, TsSourceMap sourceMap,
+                          List<TsDiagnostic> allDiagnostics, java.util.Map<Integer, String> labelNamesByIndex){
             this.version = version;
             this.sugarCode = sugarCode;
+            this.labelNamesByIndex = labelNamesByIndex == null
+                ? java.util.Collections.<Integer, String>emptyMap()
+                : labelNamesByIndex;
             this.compiledMlog = compiledMlog;
             this.instructionCount = instructionCount;
             this.instructionLimit = instructionLimit;
@@ -167,8 +177,40 @@ public final class TsDiagnosticsEngine{
         TsScopeIndex scope = TsScopeIndex.build(ast);
         boolean priv = ctx != null && ctx.privileged;
         Map<String, Integer> libArity = ctx != null ? ctx.libraryArity : Collections.emptyMap();
-        TsTypeChecker.check(ast, scope, diags, priv, libArity);
+        TsTypeChecker.check(ast, scope, diags, priv, libArity, lang);
+        warnTrailingComments(buf, diags);
         return new FastResult(version, src, buf, ast, scope, diags);
+    }
+
+    /**
+     * Emits a warning for inline/trailing comments that share a line with preceding code tokens.
+     * Mindustry mlog and LogicSugar comment cards only preserve standalone full-line comments, so
+     * trailing comments are dropped on save or switch to Blocks mode.
+     */
+    private static void warnTrailingComments(TsTokenBuffer buf, List<TsDiagnostic> diags){
+        if(buf == null || buf.count <= 0) return;
+        int lastCodeLine = -1;
+        for(int i = 0; i < buf.count; i++){
+            int kind = buf.kinds[i];
+            int start = buf.starts[i];
+            int end = buf.ends[i];
+            int startLine = buf.lineOf(start);
+            if(kind == TsTokenBuffer.COMMENT){
+                if(startLine == lastCodeLine){
+                    int col = buf.colOf(start);
+                    int endCol = Math.max(col + 1, col + Math.max(1, end - start));
+                    diags.add(TsDiagnostic.warning(
+                        startLine, col, endCol,
+                        "ts.comment.trailing",
+                        "logicsugar.ts.diag.trailing_comment",
+                        "Trailing comments after code are not saved; place comments on their own line."
+                    ));
+                }
+            }else{
+                int endOff = end > start ? end - 1 : start;
+                lastCodeLine = buf.lineOf(endOff);
+            }
+        }
     }
 
     public static DeepResult analyzeDeep(FastResult fast, CompileContext ctx){
@@ -202,7 +244,7 @@ public final class TsDiagnosticsEngine{
                     "logicsugar.ts.diag.over_budget",
                     "Library exceeds statement limit ({0} / {1})", stmts, limit));
             }
-            return new DeepResult(fast.version, sugar, null, stmts, limit, over, lowered.sourceMap, all);
+            return new DeepResult(fast.version, sugar, null, stmts, limit, over, lowered.sourceMap, all, lowered.labelNamesByIndex);
         }
 
         // Processor program: compile via SugarCompiler to verify vanilla compatibility & 1000 instruction cap
@@ -224,7 +266,7 @@ public final class TsDiagnosticsEngine{
                     "logicsugar.ts.diag.over_budget",
                     "Compiled mlog exceeds vanilla limit ({0} / {1} instructions)", count, limit));
             }
-            return new DeepResult(fast.version, sugar, compiled, count, limit, over, lowered.sourceMap, all);
+            return new DeepResult(fast.version, sugar, compiled, count, limit, over, lowered.sourceMap, all, lowered.labelNamesByIndex);
         }catch(RuntimeException ex){
             String msg = ex.getMessage() == null ? "Compile error" : ex.getMessage();
             int errLine = extractTsLineFromCompilerError(msg, lowered.sourceMap);

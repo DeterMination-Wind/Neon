@@ -1,7 +1,7 @@
 package logicsugar;
 
 import arc.Core;
-import arc.scene.ui.TextButton;
+import arc.scene.ui.Button;
 import arc.scene.ui.layout.Scl;
 import arc.util.Log;
 import mindustry.Vars;
@@ -131,9 +131,10 @@ public final class LogicSugarSettings{
         });
     }
 
-    /** Checkbox for VSCode-style Expr member & variable autocomplete popup. */
+    /** Checkboxes for editor autocomplete popup and custom mobile block-field input dialog. */
     static void addAutocompletePref(SettingsMenuDialog.SettingsTable table){
         table.checkPref(logicsugar.assist.autocomplete.AutocompleteController.settingEnabled, true);
+        table.checkPref(logicsugar.assist.autocomplete.MobileBlockFieldDialog.settingEnabled, true);
     }
 
     /** Tutorial hints toggle, quick-reference manual entry, and reset-seen-hints button. */
@@ -167,7 +168,7 @@ public final class LogicSugarSettings{
     public static class FuncModeSetting extends SettingsMenuDialog.SettingsTable.Setting{
         private final String def;
         private String current;
-        private TextButton button;
+        private Button button;
 
         public FuncModeSetting(String name, String def){
             super(name);
@@ -187,10 +188,11 @@ public final class LogicSugarSettings{
             addDesc(table.table(box -> {
                 box.left();
                 box.add(title).padRight(12f).padLeft(4f);
-                button = box.button(label(), Styles.logict, () -> {
+                button = box.button(button -> button.add(label()), Styles.logict, () -> {
                     current = SugarCompiler.FuncMode.parse(current) == SugarCompiler.FuncMode.normal ? "inline" : "normal";
                     Core.settings.put(name, current);
-                    if(button != null) button.setText(label());
+                    button.clearChildren();
+                    button.add(label());
                 }).minWidth(150f).height(44f).get();
             }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
             table.row();
@@ -205,7 +207,7 @@ public final class LogicSugarSettings{
     public static class SwitchStrategySetting extends SettingsMenuDialog.SettingsTable.Setting{
         private final String def;
         private String current;
-        private TextButton button;
+        private Button button;
 
         public SwitchStrategySetting(String name, String def){
             super(name);
@@ -225,11 +227,12 @@ public final class LogicSugarSettings{
             addDesc(table.table(box -> {
                 box.left();
                 box.add(title).padRight(12f).padLeft(4f);
-                button = box.button(label(), Styles.logict, () -> {
+                button = box.button(button -> button.add(label()), Styles.logict, () -> {
                     current = SugarCompiler.SwitchStrategy.parse(current) == SugarCompiler.SwitchStrategy.auto
                         ? "chainOnly" : "auto";
                     Core.settings.put(name, current);
-                    if(button != null) button.setText(label());
+                    button.clearChildren();
+                    button.add(label());
                 }).minWidth(150f).height(44f).get();
             }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
             table.row();
@@ -243,7 +246,7 @@ public final class LogicSugarSettings{
     public static class AssertEmitSetting extends SettingsMenuDialog.SettingsTable.Setting{
         private final String def;
         private String current;
-        private TextButton button;
+        private Button button;
 
         public AssertEmitSetting(String name, String def){
             super(name);
@@ -263,11 +266,12 @@ public final class LogicSugarSettings{
             addDesc(table.table(box -> {
                 box.left();
                 box.add(title).padRight(12f).padLeft(4f);
-                button = box.button(label(), Styles.logict, () -> {
+                button = box.button(button -> button.add(label()), Styles.logict, () -> {
                     current = SugarCompiler.AssertEmit.parse(current) == SugarCompiler.AssertEmit.strip
                         ? "emit" : "strip";
                     Core.settings.put(name, current);
-                    if(button != null) button.setText(label());
+                    button.clearChildren();
+                    button.add(label());
                 }).minWidth(150f).height(44f).get();
             }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
             table.row();
@@ -282,7 +286,7 @@ public final class LogicSugarSettings{
     public static class EditorConflictSetting extends SettingsMenuDialog.SettingsTable.Setting{
         private final String def;
         private String current;
-        private TextButton button;
+        private Button button;
 
         public EditorConflictSetting(String name, String def){
             super(name);
@@ -298,10 +302,11 @@ public final class LogicSugarSettings{
             addDesc(table.table(box -> {
                 box.left();
                 box.add(title).padRight(12f).padLeft(4f);
-                button = box.button(label(), Styles.logict, () -> {
+                button = box.button(button -> button.add(label()), Styles.logict, () -> {
                     current = next(LogicSugarMod.EditorConflict.parse(current)).id;
                     Core.settings.put(name, current);
-                    if(button != null) button.setText(label());
+                    button.clearChildren();
+                    button.add(label());
                     // Apply it now: the setting used to be read only during startup, so switching it
                     // looked broken until the next launch, and the two states the user could see
                     // (label vs. live editor) disagreed.
@@ -354,26 +359,15 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            float avail = Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f));
-            boolean narrow = avail < 380f;
             table.table(box -> {
                 box.left();
-                if(narrow){
-                    box.button("@logicsugar.tutorial.openIndex", Icon.book,
-                        logicsugar.assist.tutorial.QuickRefDrawer::showIndexDialog).growX().minWidth(0f).height(46f).padBottom(6f).row();
-                    box.button("@logicsugar.tutorial.resetHints", Icon.refresh, () -> {
-                        logicsugar.assist.tutorial.TutorialHints.resetAll();
-                        if(Vars.ui != null) Vars.ui.showInfoFade("@logicsugar.tutorial.resetHints");
-                    }).growX().minWidth(0f).height(46f);
-                }else{
-                    box.button("@logicsugar.tutorial.openIndex", Icon.book,
-                        logicsugar.assist.tutorial.QuickRefDrawer::showIndexDialog).growX().minWidth(0f).height(46f).padRight(8f);
-                    box.button("@logicsugar.tutorial.resetHints", Icon.refresh, () -> {
-                        logicsugar.assist.tutorial.TutorialHints.resetAll();
-                        if(Vars.ui != null) Vars.ui.showInfoFade("@logicsugar.tutorial.resetHints");
-                    }).growX().minWidth(0f).height(46f);
-                }
-            }).minWidth(avail).fillX().left().padTop(4f);
+                box.button("@logicsugar.tutorial.openIndex", Icon.book,
+                    logicsugar.assist.tutorial.QuickRefDrawer::showIndexDialog).minWidth(180f).height(46f).padRight(8f);
+                box.button("@logicsugar.tutorial.resetHints", Icon.refresh, () -> {
+                    logicsugar.assist.tutorial.TutorialHints.resetAll();
+                    if(Vars.ui != null) Vars.ui.showInfoFade("@logicsugar.tutorial.resetHints");
+                }).minWidth(160f).height(46f);
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f);
             table.row();
         }
     }
@@ -439,10 +433,11 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
+            logicsugar.assist.annotation.WorldAnnotationOverlay.applySettings();
             addDesc(table.table(box -> {
                 box.left();
                 box.add(title).left().growX().wrap().padRight(8f);
-                TextButton[] btnRef = {null};
+                arc.scene.ui.TextButton[] btnRef = {null};
                 btnRef[0] = box.button(valueLabel(Core.settings.getString(name, def)), Styles.logict, () -> {
                     String now = Core.settings.getString(name, def);
                     int idx = 0;
@@ -477,7 +472,7 @@ public final class LogicSugarSettings{
             addDesc(table.table(box -> {
                 box.left();
                 box.add(title).left().growX().wrap().padRight(8f);
-                TextButton[] btnRef = {null};
+                arc.scene.ui.TextButton[] btnRef = {null};
                 btnRef[0] = box.button(valueLabel(Core.settings.getString(name, def)), Styles.logict, () -> {
                     String now = Core.settings.getString(name, def);
                     int idx = 0;
@@ -516,47 +511,38 @@ public final class LogicSugarSettings{
 
         @Override
         public void add(SettingsMenuDialog.SettingsTable table){
-            float avail = Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f));
-            boolean narrow = avail < 420f;
             addDesc(table.table(box -> {
                 box.left();
-                if(narrow){
-                    box.add(title).left().growX().wrap().padLeft(4f).padBottom(4f).row();
-                }else{
-                    box.add(title).left().growX().wrap().padRight(10f).padLeft(4f);
-                }
-                box.table(btns -> {
-                    btns.left();
-                    TextButton[] keyBtn = {null};
-                    keyBtn[0] = btns.button(
-                        logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName(),
-                        Styles.logict,
-                        () -> openCaptureDialog(keyBtn[0])
-                    ).growX().minWidth(0f).height(44f).padRight(6f).get();
-                    keyBtn[0].update(() -> keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName()));
+                box.add(title).padRight(10f).padLeft(4f);
+                arc.scene.ui.TextButton[] keyBtn = {null};
+                keyBtn[0] = box.button(
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName(),
+                    Styles.logict,
+                    () -> openCaptureDialog(keyBtn[0])
+                ).minWidth(120f).height(44f).padRight(6f).get();
+                keyBtn[0].update(() -> keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName()));
 
-                    btns.button(Core.bundle.get("logicsugar.regionMark.clearKey", "Clear"), Styles.logict, () -> {
-                        logicsugar.assist.annotation.WorldAnnotationOverlay.clearHotkey();
-                        if(keyBtn[0] != null){
-                            keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName());
-                        }
-                    }).growX().minWidth(0f).height(44f).padRight(6f);
+                box.button(Core.bundle.get("logicsugar.regionMark.clearKey", "Clear"), Styles.logict, () -> {
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.clearHotkey();
+                    if(keyBtn[0] != null){
+                        keyBtn[0].setText(logicsugar.assist.annotation.WorldAnnotationOverlay.hotkeyDisplayName());
+                    }
+                }).minWidth(72f).height(44f).padRight(6f);
 
-                    TextButton[] pinBtn = {null};
-                    pinBtn[0] = btns.button("", Styles.logict, () -> {
-                        logicsugar.assist.annotation.WorldAnnotationOverlay.togglePinned();
-                    }).growX().minWidth(0f).height(44f).get();
-                    pinBtn[0].update(() -> pinBtn[0].setText(
-                        logicsugar.assist.annotation.WorldAnnotationOverlay.isPinned()
-                            ? Core.bundle.get("logicsugar.regionMark.unpin", "Unpin")
-                            : Core.bundle.get("logicsugar.regionMark.pin", "Pin")
-                    ));
-                }).growX().minWidth(0f).left();
-            }).minWidth(avail).fillX().left().padTop(4f).get());
+                arc.scene.ui.TextButton[] pinBtn = {null};
+                pinBtn[0] = box.button("", Styles.logict, () -> {
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.togglePinned();
+                }).minWidth(96f).height(44f).get();
+                pinBtn[0].update(() -> pinBtn[0].setText(
+                    logicsugar.assist.annotation.WorldAnnotationOverlay.isPinned()
+                        ? Core.bundle.get("logicsugar.regionMark.unpin", "Unpin")
+                        : Core.bundle.get("logicsugar.regionMark.pin", "Pin")
+                ));
+            }).minWidth(Math.min(500f, Core.graphics.getWidth() / 1.2f / Scl.scl(1f))).fillX().left().padTop(4f).get());
             table.row();
         }
 
-        private static void openCaptureDialog(TextButton keyBtn){
+        private static void openCaptureDialog(arc.scene.ui.TextButton keyBtn){
             mindustry.ui.dialogs.BaseDialog d = new mindustry.ui.dialogs.BaseDialog(
                 Core.bundle.get("logicsugar.regionMark.bindTitle", "Bind Annotation Hotkey")
             );

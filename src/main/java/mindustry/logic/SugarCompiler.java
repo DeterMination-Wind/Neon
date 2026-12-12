@@ -24,6 +24,7 @@ import mindustry.logic.SugarStatements.UnitForBeginStatement;
 import mindustry.logic.SugarStatements.WhileBeginStatement;
 import logicsugar.assist.data.DataModules;
 import logicsugar.assist.expr.ArrayRegistry;
+import logicsugar.assist.expr.UnitPoolRegistry;
 import logicsugar.assist.expr.ConstRegistry;
 import logicsugar.assist.expr.ContainerIntrinsics;
 import logicsugar.assist.expr.ExprCompiler;
@@ -459,6 +460,36 @@ public final class SugarCompiler{
                 leaveApi(previous);
             }
         }
+        // Fallback 0a: retry without if+single-continue/break folding so processors saved under
+        // the 1730 guarded-bottom-loop compiler still verify their carrier cleanly.
+        boolean previousNoIfFold = SugarFunctions.enterLegacyNoIfJumpFold(true);
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            SugarFunctions.leaveLegacyNoIfJumpFold(previousNoIfFold);
+        }
+        // Fallback 0b: retry with legacy 2-jump while/for loop headers so schematics saved before
+        // the 1-jump negated loop header optimization still verify cleanly.
+        boolean previousLegacyLoop = SugarFunctions.enterLegacyTwoJumpLoopHeader(true);
+        try{
+            for(Api attempt : Api.values()){
+                Api previous = enterApi(attempt);
+                try{
+                    if(verifyLowering(restored, code, embedded, embeddedSource)) return true;
+                }finally{
+                    leaveApi(previous);
+                }
+            }
+        }finally{
+            SugarFunctions.leaveLegacyTwoJumpLoopHeader(previousLegacyLoop);
+        }
         // Fallback 1: toggle v160 explicit-NaN container sentinel mode so schematics saved under
         // either the legacy read -1 lowering or the v160 __ls_builtin_ctread lowering still verify.
         boolean previousSentinel = ContainerIntrinsics.enterExplicitNaNSentinel(!ContainerIntrinsics.explicitNaNSentinel());
@@ -734,6 +765,8 @@ public final class SugarCompiler{
         boolean declaredKindsEntered = false;
         ArrayRegistry previousArrays = null;
         boolean arraysEntered = false;
+        UnitPoolRegistry previousUnitPools = null;
+        boolean unitPoolsEntered = false;
         ConstRegistry previousConsts = null;
         boolean constsEntered = false;
         boolean modulesCollected = false;
@@ -777,6 +810,9 @@ public final class SugarCompiler{
             ConstRegistry consts = ConstRegistry.compileRegistry(statements, functionNames);
             previousConsts = ConstRegistry.enter(consts);
             constsEntered = true;
+            UnitPoolRegistry unitPools = UnitPoolRegistry.compileRegistry(statements, functionNames);
+            previousUnitPools = UnitPoolRegistry.enter(unitPools);
+            unitPoolsEntered = true;
 
             // F2: 数据模块编译期上下文（analyze 之后、lower 之前）；restore() 在 finally 统一清理。
             // 标记在 collectAll 之前置位：collectAll 会先安装上下文再逐模块 collect，任一模块
@@ -852,13 +888,18 @@ public final class SugarCompiler{
             }else{
                 SugarFunctions.lower(functions.main, "", functions, mode, out, ids, null, switchStrategy, assertEmit);
             }
+            if(unitPools.hasUsedSubroutines()){
+                out.append("jump __ls_up_end always x false\n");
+                unitPools.appendSubroutines(out);
+                out.append("__ls_up_end:\n");
+            }
 
             // Jump-thread the lowered label text (before marker/carriers): a jump whose target
             // label is immediately followed by another unconditional jump now points at the
             // final destination directly. Semantics-preserving; merges stacked structure-exit
             // defaults and jump-table hole rows that would otherwise hop twice at runtime.
             String rawLowered = hasConcurrency ? SugarMultiThread.rewriteMasterMemoryShared(out.toString(), mtCtx) : out.toString();
-            String lowered = threadAlwaysJumpTargets(rawLowered);
+            String lowered = dedupConsecutiveFlagSensors(threadAlwaysJumpTargets(rawLowered));
             // Anything still in the reserved constant namespace at this point came from a raw
             // token position (plain set/op card, simple condition fields, case values, raw jump).
             // Reject it instead of writing a variable whose name vanilla will never resolve.
@@ -968,6 +1009,7 @@ public final class SugarCompiler{
             return new SugarMultiThread.CompileBundle(result.toString(), workerCodes, java.util.Collections.emptyList());
         }finally{
             if(modulesCollected) DataModules.restore();
+            if(unitPoolsEntered) UnitPoolRegistry.restore(previousUnitPools);
             if(constsEntered) ConstRegistry.restore(previousConsts);
             if(arraysEntered) ArrayRegistry.restore(previousArrays);
             if(declaredKindsEntered) ExprIntrinsics.restoreDeclaredKinds(previousDeclaredKinds);
@@ -1786,6 +1828,71 @@ public final class SugarCompiler{
      * persistence carriers are simply not jumps, so they terminate adjacency scans and no
      * metadata is ever rewritten.</p>
      */
+    /**
+     * Peephole pass: eliminates redundant consecutive {@code sensor __ls_fl_f <unit> @flag}
+     * instructions emitted by back-to-back {@code flaglayout.get} calls targeting the same unit.
+     *
+     * <p>The cached unit is invalidated on any label (potential jump target), any control-flow or
+     * unit/flag-mutating instruction, or any write to {@code __ls_fl_f}, {@code @counter}, or the
+     * cached unit variable itself. Only pure {@code op}, {@code set}, and non-conflicting
+     * {@code sensor} instructions preserve the cached {@code __ls_fl_f} value.</p>
+     */
+    public static String dedupConsecutiveFlagSensors(String code){
+        if(code == null || code.isEmpty() || !code.contains("sensor __ls_fl_f ")) return code == null ? "" : code;
+        String[] lines = code.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        StringBuilder out = new StringBuilder(code.length());
+        String cachedUnit = null;
+        boolean first = true;
+        for(String line : lines){
+            String trimmed = line.trim();
+            if(trimmed.isEmpty() || trimmed.startsWith("#")){
+                if(!first) out.append('\n');
+                out.append(line);
+                first = false;
+                continue;
+            }
+            if(trimmed.endsWith(":") && !trimmed.contains(" ")){
+                cachedUnit = null;
+                if(!first) out.append('\n');
+                out.append(line);
+                first = false;
+                continue;
+            }
+            String[] toks = trimmed.split("\\s+");
+            if(toks.length == 4 && "sensor".equals(toks[0])
+                && "__ls_fl_f".equals(toks[1]) && "@flag".equals(toks[3])){
+                String unit = toks[2];
+                if(cachedUnit != null && cachedUnit.equals(unit)){
+                    // Redundant consecutive flag read for the exact same unit: elide.
+                    continue;
+                }
+                cachedUnit = unit;
+                if(!first) out.append('\n');
+                out.append(line);
+                first = false;
+                continue;
+            }
+            if(cachedUnit != null){
+                String op = toks[0];
+                boolean safe = false;
+                if("op".equals(op) && toks.length >= 3){
+                    String dest = toks[2];
+                    safe = !"__ls_fl_f".equals(dest) && !"@counter".equals(dest) && !cachedUnit.equals(dest);
+                }else if(("set".equals(op) || "sensor".equals(op)) && toks.length >= 2){
+                    String dest = toks[1];
+                    safe = !"__ls_fl_f".equals(dest) && !"@counter".equals(dest) && !cachedUnit.equals(dest);
+                }
+                if(!safe){
+                    cachedUnit = null;
+                }
+            }
+            if(!first) out.append('\n');
+            out.append(line);
+            first = false;
+        }
+        return out.toString();
+    }
+
     public static String threadAlwaysJumpTargets(String code){
         if(code == null || code.isEmpty()) return code == null ? "" : code;
         String[] lines = code.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
@@ -1983,7 +2090,9 @@ public final class SugarCompiler{
             return false;
         }
         try{
-            return left.equals(executableStream(threadAlwaysJumpTargets(stored)));
+            String threaded = threadAlwaysJumpTargets(stored);
+            if(left.equals(executableStream(threaded))) return true;
+            return left.equals(executableStream(dedupConsecutiveFlagSensors(threaded)));
         }catch(RuntimeException ignored){
             return false;
         }

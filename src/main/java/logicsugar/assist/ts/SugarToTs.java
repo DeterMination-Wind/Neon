@@ -45,22 +45,92 @@ public final class SugarToTs{
     private final Deque<BlockKind> blockStack = new ArrayDeque<>();
     private final Deque<String> pendingBlockTail = new ArrayDeque<>();
     private final Set<String> declaredVars = new HashSet<>();
+    private final Set<String> knownHyphenVars = new HashSet<>();
+    private final Set<Integer> jumpLabelIndices = new HashSet<>();
+    private final java.util.Map<Integer, String> customLabelNames;
+    private final java.util.Map<Integer, String> resolvedLabelNames = new java.util.LinkedHashMap<>();
     private int indent = 0;
     private int currentTsLine = 1;
     private final CodeLanguage lang;
     private boolean inSwitchCase = false;
     private boolean blockHasBody = false;
 
-    private SugarToTs(CodeLanguage lang){
+    private SugarToTs(CodeLanguage lang, java.util.Map<Integer, String> customLabelNames){
         this.lang = lang == null ? CodeLanguage.TS : lang;
+        this.customLabelNames = customLabelNames == null ? java.util.Collections.<Integer, String>emptyMap() : customLabelNames;
+    }
+
+    private void resolveUniqueLabelNames(){
+        resolvedLabelNames.clear();
+        if(jumpLabelIndices.isEmpty()) return;
+        java.util.List<Integer> sorted = new ArrayList<>(jumpLabelIndices);
+        java.util.Collections.sort(sorted);
+        Set<String> used = new HashSet<>();
+        // Pass 1: honor valid custom label names first (skipping collisions)
+        for(int idx : sorted){
+            String custom = customLabelNames.get(idx);
+            if(custom != null && !custom.isEmpty() && !used.contains(custom)){
+                resolvedLabelNames.put(idx, custom);
+                used.add(custom);
+            }
+        }
+        // Pass 2: assign guaranteed-unique fallback names for remaining indices
+        for(int idx : sorted){
+            if(resolvedLabelNames.containsKey(idx)) continue;
+            String base = "L" + idx;
+            String candidate = base;
+            int suffix = 2;
+            while(used.contains(candidate)){
+                candidate = base + "_" + (suffix++);
+            }
+            resolvedLabelNames.put(idx, candidate);
+            used.add(candidate);
+        }
+    }
+
+    private String labelNameFor(int idx){
+        String resolved = resolvedLabelNames.get(idx);
+        if(resolved != null && !resolved.isEmpty()) return resolved;
+        String custom = customLabelNames.get(idx);
+        return (custom != null && !custom.isEmpty()) ? custom : ("L" + idx);
     }
 
     public static EmitResult emit(String sugarCode, boolean privileged){
-        return emit(sugarCode, privileged, CodeLanguage.TS);
+        return emit(sugarCode, privileged, CodeLanguage.TS, null);
     }
 
     public static EmitResult emit(String sugarCode, boolean privileged, CodeLanguage lang){
-        SugarToTs emitter = new SugarToTs(lang);
+        return emit(sugarCode, privileged, lang, null);
+    }
+
+    /** Extracts persisted {@code # @ls-label <idx> <name>} metadata lines from Sugar source text. */
+    public static java.util.Map<Integer, String> extractLabelNames(String sugarCode){
+        java.util.Map<Integer, String> out = new java.util.LinkedHashMap<>();
+        if(sugarCode == null || sugarCode.isEmpty()) return out;
+        String[] lines = sugarCode.split("\\r?\\n", -1);
+        for(String raw : lines){
+            String t = raw.trim();
+            if(t.startsWith("# @ls-label ")){
+                String rest = t.substring("# @ls-label ".length()).trim();
+                int sp = rest.indexOf(' ');
+                if(sp > 0 && sp + 1 < rest.length()){
+                    try{
+                        int idx = Integer.parseInt(rest.substring(0, sp).trim());
+                        String name = rest.substring(sp + 1).trim();
+                        if(idx >= 0 && !name.isEmpty()) out.put(idx, name);
+                    }catch(NumberFormatException ignored){
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    public static EmitResult emit(String sugarCode, boolean privileged, CodeLanguage lang,
+                                  java.util.Map<Integer, String> customLabelNames){
+        java.util.Map<Integer, String> mergedLabels = new java.util.LinkedHashMap<>(extractLabelNames(sugarCode));
+        if(customLabelNames != null) mergedLabels.putAll(customLabelNames);
+        SugarToTs emitter = new SugarToTs(lang, mergedLabels);
         if(sugarCode == null || sugarCode.isEmpty()){
             return new EmitResult("", emitter.sourceMap, emitter.warnings);
         }
@@ -69,7 +139,7 @@ public final class SugarToTs{
         String[] preLines = sugarCode.split("\\r?\\n", -1);
         for(int i = 0; i < preLines.length; i++){
             String t = preLines[i].trim();
-            if(t.startsWith("# @logic-sugar-") || t.startsWith("# @ls-expr-card")
+            if(t.startsWith("# @logic-sugar-") || t.startsWith("# @ls-expr-card") || t.startsWith("# @ls-label ") || t.startsWith("# @ls-printraw ")
                 || t.startsWith("set __ls_sugar") || t.startsWith("set __ls_lib")){
                 continue;
             }
@@ -78,6 +148,38 @@ public final class SugarToTs{
         }
         String cleaned = SugarCompiler.withoutEntrySkip(preFiltered.toString());
         String[] rawLines = cleaned.split("\\r?\\n", -1);
+        List<String> stmtLines = new ArrayList<>();
+        for(int i = 0; i < rawLines.length; i++){
+            String t = rawLines[i].trim();
+            if(t.isEmpty() || t.startsWith("#")) continue;
+            stmtLines.add(t);
+        }
+        int totalSugarStmts = stmtLines.size();
+        for(int i = 0; i < totalSugarStmts; i++){
+            String t = stmtLines.get(i);
+            if(t.startsWith("jump ")){
+                List<String> jtok = tokenizeMlogLine(t);
+                if(jtok.size() >= 2){
+                    try{
+                        int dest = Integer.parseInt(jtok.get(1));
+                        if(dest >= 0 && dest < totalSugarStmts){
+                            String targetLine = stmtLines.get(dest);
+                            // Never emit a label right before switch case/default/elif/else/blockend
+                            if(!(targetLine.startsWith("case ") || targetLine.equals("default")
+                                || targetLine.startsWith("elif ") || targetLine.equals("else")
+                                || targetLine.equals("blockend"))){
+                                emitter.jumpLabelIndices.add(dest);
+                            }
+                        }else if(dest == totalSugarStmts){
+                            emitter.jumpLabelIndices.add(dest);
+                        }
+                    }catch(NumberFormatException ignored){
+                    }
+                }
+            }
+        }
+        emitter.prescanKnownHyphenVars(stmtLines);
+        emitter.resolveUniqueLabelNames();
         int sugarIdx = 0;
         for(int i = 0; i < rawLines.length; i++){
             String trimmed = rawLines[i].trim();
@@ -86,12 +188,18 @@ public final class SugarToTs{
                 emitter.writeLine((emitter.lang == CodeLanguage.PYTHON ? "#" : "//") + trimmed.substring(1), -1);
                 continue;
             }
+            if(emitter.jumpLabelIndices.contains(sugarIdx)){
+                emitter.writeLine(":" + emitter.labelNameFor(sugarIdx), -1);
+            }
             emitter.emitSugarLine(trimmed, sugarIdx);
             sugarIdx++;
         }
         // Close any unclosed blocks defensively
         while(!emitter.blockStack.isEmpty()){
             emitter.closeBlock(-1);
+        }
+        if(emitter.jumpLabelIndices.contains(totalSugarStmts)){
+            emitter.writeLine(":" + emitter.labelNameFor(totalSugarStmts), -1);
         }
         String text = emitter.out.toString();
         if(text.endsWith("\n")) text = text.substring(0, text.length() - 1);
@@ -131,16 +239,24 @@ public final class SugarToTs{
             return;
         }
         if("elif".equals(op)){
+            if(lang == CodeLanguage.PYTHON && !blockHasBody){
+                writeLine("pass", -1);
+            }
             indent = Math.max(0, indent - 1);
             String cond = parseSugarCond(tok, 1);
             writeLine(lang == CodeLanguage.PYTHON ? ("elif " + pyCond(cond) + ":") : ("} else if (" + cond + ") {"), sugarIdx);
             indent++;
+            blockHasBody = false;
             return;
         }
         if("else".equals(op)){
+            if(lang == CodeLanguage.PYTHON && !blockHasBody){
+                writeLine("pass", -1);
+            }
             indent = Math.max(0, indent - 1);
             writeLine(lang == CodeLanguage.PYTHON ? "else:" : "} else {", sugarIdx);
             indent++;
+            blockHasBody = false;
             return;
         }
         if("whilebegin".equals(op) || "whilebeginc".equals(op)){
@@ -156,11 +272,12 @@ public final class SugarToTs{
             String step = get(tok, 3, "~");
             String mode = get(tok, 4, "lessThan");
             declaredVars.add(var);
-            if(lang == CodeLanguage.PYTHON && "lessThan".equals(mode) && !"~".equals(init)){
+            if(lang == CodeLanguage.PYTHON && ("lessThan".equals(mode) || "lessThanEq".equals(mode)) && !"~".equals(init)){
                 String cmp = get(tok, 5, "0");
+                String upper = "lessThanEq".equals(mode) ? (cmp + " + 1") : cmp;
                 String rangeArgs = "1".equals(step) || "~".equals(step)
-                    ? (init + ", " + cmp)
-                    : (init + ", " + cmp + ", " + step);
+                    ? (init + ", " + upper)
+                    : (init + ", " + upper + ", " + step);
                 writeLine("for " + var + " in range(" + rangeArgs + "):", sugarIdx);
             }else if(lang == CodeLanguage.PYTHON){
                 String condPart = ("expr".equals(mode) || "exprsc".equals(mode))
@@ -203,13 +320,20 @@ public final class SugarToTs{
             String cnt = get(tok, 1, "1");
             String type = get(tok, 2, "@poly");
             String var = get(tok, 3, "u");
+            if(!isSafeCodeAtom(cnt) || !isSafeCodeAtom(type) || !isSafeDeclTarget(var)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                blockStack.push(BlockKind.RAW); pendingBlockTail.push("");
+                return;
+            }
+            String mode = get(tok, 5, "normal");
+            String args = cnt + ", " + type + (("strict".equals(mode) || "force".equals(mode)) ? (", \"" + mode + "\"") : "");
             declaredVars.add(var);
             if(lang == CodeLanguage.PYTHON){
-                writeLine("for " + var + " in unitfor(" + cnt + ", " + type + "):", sugarIdx);
+                writeLine("for " + var + " in unitfor(" + args + "):", sugarIdx);
             }else if(lang == CodeLanguage.CPP){
-                writeLine("for (auto " + var + " : unitfor(" + cnt + ", " + type + ")) {", sugarIdx);
+                writeLine("for (auto " + var + " : unitfor(" + args + ")) {", sugarIdx);
             }else{
-                writeLine("for (const " + var + " of unitfor(" + cnt + ", " + type + ")) {", sugarIdx);
+                writeLine("for (const " + var + " of unitfor(" + args + ")) {", sugarIdx);
             }
             indent++;
             blockStack.push(BlockKind.NORMAL); pendingBlockTail.push("");
@@ -273,7 +397,8 @@ public final class SugarToTs{
         }
         if("funccall".equals(op)){
             String name = get(tok, 1, "func");
-            String args = TsExprBridge.fromSugarExpr(unquote(get(tok, 2, "")));
+            String rawArgs = unquote(get(tok, 2, "")).trim();
+            String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
             String res = get(tok, 3, "~");
             if("~".equals(res) || res.isEmpty()){
                 writeLine(name + "(" + args + ");", sugarIdx);
@@ -286,7 +411,8 @@ public final class SugarToTs{
             // Real DataCallStatement format: datacall <operation> <destination|~> "<arguments>"
             String operation = get(tok, 1, "op");
             String res = get(tok, 2, "~");
-            String args = TsExprBridge.fromSugarExpr(unquote(get(tok, 3, "")));
+            String rawArgs = mindustry.logic.SugarStatements.unescapeQuoted(unquote(get(tok, 3, ""))).trim();
+            String args = rawArgs.isEmpty() ? "" : TsExprBridge.fromSugarExpr(rawArgs);
             int comma = findTopLevelComma(args);
             String callExpr;
             if(comma > 0){
@@ -408,6 +534,10 @@ public final class SugarToTs{
                 String rhs = get(tok, 4, "b");
                 String tVal = get(tok, 5, "1");
                 String fVal = get(tok, 6, "0");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(lhs) || !isSafeCodeAtom(rhs) || !isSafeCodeAtom(tVal) || !isSafeCodeAtom(fVal)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
                 String condStr = lhs + " " + TsExprBridge.fromConditionOp(cmpOp) + " " + rhs;
                 if(lang == CodeLanguage.PYTHON){
                     declaredVars.add(dst);
@@ -451,6 +581,57 @@ public final class SugarToTs{
                 }else{
                     writeLine(assignPrefix(dname) + "matrix<" + mem + ">(" + base + ", " + rows + ", " + cols + ");", sugarIdx);
                 }
+                return;
+            }
+            case "unitpool": {
+                String uname = get(tok, 1, "squad");
+                String sz = get(tok, 2, "4");
+                String kind = get(tok, 3, "unit");
+                String tm = get(tok, 4, "");
+                boolean isValue = "value".equals(kind);
+                boolean bounded = "bounds".equals(tm);
+                declaredVars.add(uname);
+                String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
+                String kindStr = isValue ? "value" : "unit";
+                String extraArgs;
+                if(bounded){
+                    extraArgs = ", \"" + kindStr + "\", \"bounds\"";
+                }else if(isValue){
+                    extraArgs = ", \"value\"";
+                }else{
+                    extraArgs = "";
+                }
+                writeStmt(prefix + uname + " = unitpool(" + sz + extraArgs + ")", sugarIdx);
+                return;
+            }
+            case "unitpoolop": {
+                String pool = get(tok, 1, "squad");
+                String uop = get(tok, 2, "bind");
+                String a1 = get(tok, 3, "0");
+                if("~".equals(a1)) a1 = "0";
+                String a2 = get(tok, 4, "~");
+                if("~".equals(a2)) a2 = "";
+                String res = get(tok, 5, "~");
+                if("~".equals(res)) res = "";
+                String callExpr;
+                if("set".equals(uop) || "writeFlag".equals(uop) || "syncTo".equals(uop) || "syncFrom".equals(uop)){
+                    callExpr = pool + "." + uop + "(" + a1 + ", " + a2 + ")";
+                }else{
+                    callExpr = pool + "." + uop + "(" + a1 + ")";
+                }
+                if(("get".equals(uop) || "readFlag".equals(uop)) && !res.isEmpty()){
+                    writeStmt(assignPrefix(res) + callExpr, sugarIdx);
+                }else{
+                    writeStmt(callExpr, sugarIdx);
+                }
+                return;
+            }
+            case "flaglayout": {
+                String fname = get(tok, 1, "wf");
+                String spec = unquote(get(tok, 2, "owner:16, slot:6, state:4"));
+                declaredVars.add(fname);
+                String prefix = lang == CodeLanguage.PYTHON ? "" : (lang == CodeLanguage.CPP ? "auto " : "const ");
+                writeStmt(prefix + fname + " = flaglayout(" + TsExprBridge.quoteMlog(spec) + ")", sugarIdx);
                 return;
             }
             case "span": {
@@ -518,28 +699,50 @@ public final class SugarToTs{
             case "set": {
                 String dst = get(tok, 1, "x");
                 String val = get(tok, 2, "0");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(val)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
                 writeLine(assignPrefix(dst) + val + ";", sugarIdx);
                 return;
             }
             case "op": {
-                emitOp(tok, sugarIdx);
+                emitOp(tok, line, sugarIdx);
                 return;
             }
-            case "read":
-                writeLine(assignPrefix(get(tok, 1, "result")) + "read(" + get(tok, 2, "cell1") + ", " + get(tok, 3, "0") + ");", sugarIdx);
+            case "read": {
+                String dst = get(tok, 1, "result"), mem = get(tok, 2, "cell1"), addr = get(tok, 3, "0");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(mem) || !isSafeCodeAtom(addr)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
+                writeLine(assignPrefix(dst) + "read(" + mem + ", " + addr + ");", sugarIdx);
                 return;
-            case "write":
+            }
+            case "write": {
+                if(!allSafeAtoms(tok, 1, 4)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("write(" + get(tok, 1, "0") + ", " + get(tok, 2, "cell1") + ", " + get(tok, 3, "0") + ");", sugarIdx);
                 return;
-            case "print":
-                writeLine("print(" + get(tok, 1, "\"\"") + ");", sugarIdx);
+            }
+            case "print": {
+                String arg = get(tok, 1, "\"\"");
+                if(isSafeCodeAtom(arg)){
+                    writeLine("print(" + arg + ");", sugarIdx);
+                }else{
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                }
                 return;
-            case "printchar":
+            }
+            case "printchar": {
+                if(!isSafeCodeAtom(get(tok, 1, "65"))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("printchar(" + get(tok, 1, "65") + ");", sugarIdx);
                 return;
-            case "format":
+            }
+            case "format": {
+                if(!isSafeCodeAtom(get(tok, 1, "\"\""))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("format(" + get(tok, 1, "\"\"") + ");", sugarIdx);
                 return;
+            }
             case "printfmt": {
                 StringBuilder sb = new StringBuilder("printfmt(");
                 for(int i = 1; i < tok.size(); i++){
@@ -550,19 +753,41 @@ public final class SugarToTs{
                 writeLine(sb.toString(), sugarIdx);
                 return;
             }
-            case "printflush":
-                writeLine("printflush(" + get(tok, 1, "message1") + ");", sugarIdx);
+            case "printflush": {
+                String target = get(tok, 1, "message1");
+                if(isSafeCodeAtom(target)){
+                    writeLine("printflush(" + target + ");", sugarIdx);
+                }else{
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                }
                 return;
-            case "drawflush":
-                writeLine("drawflush(" + get(tok, 1, "display1") + ");", sugarIdx);
+            }
+            case "drawflush": {
+                String target = get(tok, 1, "display1");
+                if(isSafeCodeAtom(target)){
+                    writeLine("drawflush(" + target + ");", sugarIdx);
+                }else{
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                }
                 return;
-            case "getlink":
-                writeLine(assignPrefix(get(tok, 1, "link")) + "getlink(" + get(tok, 2, "0") + ");", sugarIdx);
+            }
+            case "getlink": {
+                String dst = get(tok, 1, "link"), idx = get(tok, 2, "0");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(idx)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
+                writeLine(assignPrefix(dst) + "getlink(" + idx + ");", sugarIdx);
                 return;
+            }
             case "sensor": {
                 String dst = get(tok, 1, "result");
                 String from = get(tok, 2, "block1");
                 String prop = get(tok, 3, "@copper");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(from) || !isSafeCodeAtom(prop)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
                 if(prop.startsWith("@") && TsCatalog.isSensorProperty(prop)){
                     writeLine(assignPrefix(dst) + from + "." + prop.substring(1) + ";", sugarIdx);
                 }else{
@@ -573,6 +798,8 @@ public final class SugarToTs{
             case "control": {
                 String sub = get(tok, 1, "enabled");
                 String bld = get(tok, 2, "block1");
+                int need = "shoot".equals(sub) ? 6 : ("shootp".equals(sub) ? 5 : 4);
+                if(!allSafeAtoms(tok, 2, need)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 if("shoot".equals(sub)){
                     writeLine("control.shoot(" + bld + ", " + get(tok, 3, "0") + ", " + get(tok, 4, "0") + ", " + get(tok, 5, "0") + ");", sugarIdx);
                 }else if("shootp".equals(sub)){
@@ -594,6 +821,9 @@ public final class SugarToTs{
                 String from = get(tok, 5, "turret1");
                 String order = get(tok, 6, "1");
                 String dst = get(tok, 7, "result");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(from) || !isSafeCodeAtom(order)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return;
+                }
                 writeLine(assignPrefix(dst) + "radar(" + from + ", \"" + t1 + "\", \"" + t2 + "\", \"" + t3 + "\", \"" + sort + "\", " + order + ");", sugarIdx);
                 return;
             }
@@ -604,21 +834,38 @@ public final class SugarToTs{
                 String sort = get(tok, 4, "distance");
                 String order = get(tok, 6, "1");
                 String dst = get(tok, 7, "result");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(order)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return;
+                }
                 writeLine(assignPrefix(dst) + "uradar(\"" + t1 + "\", \"" + t2 + "\", \"" + t3 + "\", \"" + sort + "\", " + order + ");", sugarIdx);
                 return;
             }
-            case "lookup":
-                writeLine(assignPrefix(get(tok, 2, "result")) + "lookup." + get(tok, 1, "item") + "(" + get(tok, 3, "0") + ");", sugarIdx);
+            case "lookup": {
+                String dst = get(tok, 2, "result"), idx = get(tok, 3, "0");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(idx)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
+                writeLine(assignPrefix(dst) + "lookup." + get(tok, 1, "item") + "(" + idx + ");", sugarIdx);
                 return;
-            case "packcolor":
-                writeLine(assignPrefix(get(tok, 1, "result")) + "packcolor(" + get(tok, 2, "1") + ", " + get(tok, 3, "1") + ", " + get(tok, 4, "1") + ", " + get(tok, 5, "1") + ");", sugarIdx);
+            }
+            case "packcolor": {
+                String dst = get(tok, 1, "result");
+                if(!isSafeDeclTarget(dst) || !allSafeAtoms(tok, 2, 6)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
+                writeLine(assignPrefix(dst) + "packcolor(" + get(tok, 2, "1") + ", " + get(tok, 3, "1") + ", " + get(tok, 4, "1") + ", " + get(tok, 5, "1") + ");", sugarIdx);
                 return;
-            case "unpackcolor":
-                writeDestructure(new String[]{get(tok, 1, "r"), get(tok, 2, "g"), get(tok, 3, "b"), get(tok, 4, "a")}, "unpackcolor(" + get(tok, 5, "0") + ")", sugarIdx);
+            }
+            case "unpackcolor": {
+                String r = get(tok, 1, "r"), g = get(tok, 2, "g"), b = get(tok, 3, "b"), a = get(tok, 4, "a"), col = get(tok, 5, "0");
+                if(!isSafeDeclTarget(r) || !isSafeDeclTarget(g) || !isSafeDeclTarget(b) || !isSafeDeclTarget(a) || !isSafeCodeAtom(col)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return;
+                }
+                writeDestructure(new String[]{r, g, b, a}, "unpackcolor(" + col + ")", sugarIdx);
                 return;
-            case "wait":
-                writeLine("wait(" + get(tok, 1, "0.5") + ");", sugarIdx);
+            }
+            case "wait": {
+                String sec = get(tok, 1, "0.5");
+                if(!isSafeCodeAtom(sec)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
+                writeLine("wait(" + sec + ");", sugarIdx);
                 return;
+            }
             case "stop":
                 writeLine("stop();", sugarIdx);
                 return;
@@ -628,48 +875,114 @@ public final class SugarToTs{
             case "noop":
                 writeLine("noop();", sugarIdx);
                 return;
-            case "ubind":
+            case "ubind": {
+                if(!isSafeCodeAtom(get(tok, 1, "@poly"))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("ubind(" + get(tok, 1, "@poly") + ");", sugarIdx);
                 return;
+            }
             case "ucontrol":
                 emitUControlTs(tok, sugarIdx);
                 return;
             case "ulocate":
                 emitULocateTs(tok, sugarIdx);
                 return;
-            case "unitbind":
-                writeLine(assignPrefix(get(tok, 2, "u")) + "unitbind(" + get(tok, 1, "@poly") + ");", sugarIdx);
+            case "unitbind": {
+                String type = get(tok, 1, "@poly"), dst = get(tok, 2, "u");
+                if(!isSafeCodeAtom(type) || !isSafeDeclTarget(dst)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
+                String m = get(tok, 3, "normal");
+                String a = type + (("strict".equals(m) || "force".equals(m)) ? (", \"" + m + "\"") : "");
+                writeLine(assignPrefix(dst) + "unitbind(" + a + ");", sugarIdx);
                 return;
-            case "unitnext":
-                writeLine(assignPrefix(get(tok, 2, "u")) + "unitnext(" + get(tok, 1, "@poly") + ");", sugarIdx);
+            }
+            case "unitnext": {
+                String type = get(tok, 1, "@poly"), dst = get(tok, 2, "u");
+                if(!isSafeCodeAtom(type) || !isSafeDeclTarget(dst)){
+                    writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                    return;
+                }
+                String m = get(tok, 3, "normal");
+                String a = type + (("strict".equals(m) || "force".equals(m)) ? (", \"" + m + "\"") : "");
+                writeLine(assignPrefix(dst) + "unitnext(" + a + ");", sugarIdx);
                 return;
-            case "unitfree":
+            }
+            case "unitfree": {
+                if(!isSafeCodeAtom(get(tok, 1, "u"))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("unitfree(" + get(tok, 1, "u") + ");", sugarIdx);
                 return;
-            case "getblock":
-                writeLine(assignPrefix(get(tok, 2, "result")) + "getblock." + get(tok, 1, "block") + "(" + get(tok, 3, "0") + ", " + get(tok, 4, "0") + ");", sugarIdx);
+            }
+            case "getblock": {
+                String dst = get(tok, 2, "result");
+                if(!isSafeDeclTarget(dst) || !allSafeAtoms(tok, 3, 5)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
+                writeLine(assignPrefix(dst) + "getblock." + get(tok, 1, "block") + "(" + get(tok, 3, "0") + ", " + get(tok, 4, "0") + ");", sugarIdx);
                 return;
-            case "setblock":
+            }
+            case "setblock": {
+                if(!allSafeAtoms(tok, 2, 7)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("setblock." + get(tok, 1, "block") + "(" + get(tok, 2, "@air") + ", " + get(tok, 3, "0") + ", " + get(tok, 4, "0") + ", " + get(tok, 5, "@derelict") + ", " + get(tok, 6, "0") + ");", sugarIdx);
                 return;
-            case "setrate":
+            }
+            case "setrate": {
+                if(!isSafeCodeAtom(get(tok, 1, "10"))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("setrate(" + get(tok, 1, "10") + ");", sugarIdx);
                 return;
-            case "sync":
+            }
+            case "sync": {
+                if(!isSafeCodeAtom(get(tok, 1, "var"))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("sync(" + get(tok, 1, "var") + ");", sugarIdx);
                 return;
-            case "getflag":
-                writeLine(assignPrefix(get(tok, 1, "result")) + "getflag(" + get(tok, 2, "\"flag\"") + ");", sugarIdx);
+            }
+            case "getflag": {
+                String dst = get(tok, 1, "result");
+                if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(get(tok, 2, "\"flag\""))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
+                writeLine(assignPrefix(dst) + "getflag(" + get(tok, 2, "\"flag\"") + ");", sugarIdx);
                 return;
-            case "setflag":
+            }
+            case "setflag": {
+                if(!allSafeAtoms(tok, 1, 3)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("setflag(" + get(tok, 1, "\"flag\"") + ", " + get(tok, 2, "true") + ");", sugarIdx);
                 return;
-            case "setprop":
+            }
+            case "setprop": {
+                if(!allSafeAtoms(tok, 1, 4)){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("setprop(" + get(tok, 1, "@copper") + ", " + get(tok, 2, "block1") + ", " + get(tok, 3, "0") + ");", sugarIdx);
                 return;
-            case "localeprint":
+            }
+            case "localeprint": {
+                if(!isSafeCodeAtom(get(tok, 1, "\"name\""))){ writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx); return; }
                 writeLine("localeprint(" + get(tok, 1, "\"name\"") + ");", sugarIdx);
                 return;
+            }
+            case "jump": {
+                int dest = -1;
+                try{ dest = Integer.parseInt(get(tok, 1, "-1")); }catch(NumberFormatException ignored){}
+                if(dest >= 0 && jumpLabelIndices.contains(dest)){
+                    String lbl = labelNameFor(dest);
+                    String condOp = get(tok, 2, "always");
+                    if("always".equals(condOp)){
+                        writeLine(lang == CodeLanguage.PYTHON ? ("jump(" + lbl + ")") : ("goto " + lbl + ";"), sugarIdx);
+                    }else{
+                        String lhs = get(tok, 3, "x");
+                        String rhs = get(tok, 4, "false");
+                        if(!isSafeCodeAtom(lhs) || !isSafeCodeAtom(rhs)){
+                            writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                            return;
+                        }
+                        String sym = condSymbolForJump(condOp);
+                        String cond = lhs + " " + sym + " " + rhs;
+                        if(lang == CodeLanguage.PYTHON){
+                            writeLine("jump(" + lbl + ", " + pyCond(cond) + ")", sugarIdx);
+                        }else{
+                            writeLine("if (" + cond + ") goto " + lbl + ";", sugarIdx);
+                        }
+                    }
+                    return;
+                }
+                writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
+                return;
+            }
             default:
                 // Lossless passthrough for raw jumps, data declarations, or third-party mod statements
                 writeLine("__raw(" + TsExprBridge.quoteMlog(line) + ");", sugarIdx);
@@ -677,11 +990,151 @@ public final class SugarToTs{
         }
     }
 
-    private void emitOp(List<String> tok, int sugarIdx){
+    /** Pre-scans statement targets so forward-referenced hyphenated variables stay labeled in jump/op/etc. */
+    private void prescanKnownHyphenVars(List<String> stmtLines){
+        for(String line : stmtLines){
+            List<String> tok = tokenizeMlogLine(line);
+            if(tok.size() < 2) continue;
+            String op = tok.get(0);
+            String dst = null;
+            if("set".equals(op) || "sensor".equals(op) || "read".equals(op) || "getlink".equals(op)
+                || "packcolor".equals(op) || "select".equals(op) || "getflag".equals(op) || "weathersense".equals(op)){
+                dst = tok.get(1);
+            }else if("op".equals(op) || "lookup".equals(op) || "unitbind".equals(op) || "unitnext".equals(op) || "getblock".equals(op)){
+                if(tok.size() >= 3) dst = tok.get(2);
+            }else if("unitfor".equals(op) || "unitforc".equals(op)){
+                if(tok.size() >= 4) dst = tok.get(3);
+            }else if("radar".equals(op) || "uradar".equals(op)){
+                if(tok.size() >= 8) dst = tok.get(7);
+            }else if("ulocate".equals(op)){
+                for(int k = 5; k < Math.min(tok.size(), 9); k++){
+                    String v = tok.get(k);
+                    if(v.indexOf('-') > 0 && isSafeDeclTarget(v)) knownHyphenVars.add(v);
+                }
+            }else if("unpackcolor".equals(op)){
+                for(int k = 1; k < Math.min(tok.size(), 5); k++){
+                    String v = tok.get(k);
+                    if(v.indexOf('-') > 0 && isSafeDeclTarget(v)) knownHyphenVars.add(v);
+                }
+            }else if("ucontrol".equals(op) && tok.size() >= 6){
+                if("within".equals(tok.get(1))) dst = tok.get(5);
+                else if("getBlock".equals(tok.get(1))){
+                    for(int k = 4; k < Math.min(tok.size(), 7); k++){
+                        String v = tok.get(k);
+                        if(v.indexOf('-') > 0 && isSafeDeclTarget(v)) knownHyphenVars.add(v);
+                    }
+                }
+            }
+            if(dst != null && dst.indexOf('-') > 0 && isSafeDeclTarget(dst)){
+                knownHyphenVars.add(dst);
+            }
+        }
+    }
+
+    private boolean allSafeAtoms(List<String> tok, int from, int toExclusive){
+        int end = Math.min(tok.size(), toExclusive);
+        for(int i = from; i < end; i++){
+            if(!isSafeCodeAtom(tok.get(i))) return false;
+        }
+        return true;
+    }
+
+    /** Returns true if an mlog variable name can be declared/assigned safely in TS/Py/C++ without turning into subtraction. */
+    private boolean isReservedHead(String tok){
+        int dash = tok.indexOf('-');
+        String head = dash > 0 ? tok.substring(0, dash) : tok;
+        int k = TsLexer.classifyWord(head, 0, head.length(), lang);
+        return k == TsTokenBuffer.KEYWORD || k == TsTokenBuffer.BOOL || k == TsTokenBuffer.NULL;
+    }
+
+    private boolean isSafeDeclTarget(String tok){
+        if(tok == null || tok.isEmpty()) return false;
+        char c0 = tok.charAt(0);
+        if(c0 == '@' && tok.length() > 1){
+            for(int i = 1; i < tok.length(); i++){
+                char c = tok.charAt(i);
+                if(!(Character.isLetterOrDigit(c) || c == '_' || c == '-')) return false;
+            }
+            return true;
+        }
+        if(!(Character.isLetter(c0) || c0 == '_' || (c0 >= 0x4E00 && c0 <= 0x9FFF))) return false;
+        for(int i = 1; i < tok.length(); i++){
+            char c = tok.charAt(i);
+            if(c == '-'){
+                if(i + 1 >= tok.length()) return false;
+                char next = tok.charAt(i + 1);
+                if(!(Character.isLetter(next) || next == '_' || (next >= 0x4E00 && next <= 0x9FFF))) return false;
+            }else if(!(Character.isLetterOrDigit(c) || c == '_' || (c >= 0x4E00 && c <= 0x9FFF))){
+                return false;
+            }
+        }
+        return !isReservedHead(tok);
+    }
+
+    /** Returns true if an mlog token is a valid TS/Py/C++ literal, @builtin, or safe identifier. */
+    private boolean isSafeCodeAtom(String tok){
+        if(tok == null || tok.isEmpty()) return false;
+        if(tok.length() >= 2 && tok.charAt(0) == '"' && tok.charAt(tok.length() - 1) == '"') return true;
+        if("true".equals(tok) || "false".equals(tok) || "null".equals(tok)) return true;
+        char c0 = tok.charAt(0);
+        if(c0 == '@' && tok.length() > 1){
+            for(int i = 1; i < tok.length(); i++){
+                char c = tok.charAt(i);
+                if(!(Character.isLetterOrDigit(c) || c == '_' || c == '-')) return false;
+            }
+            return true;
+        }
+        // Numeric literal
+        boolean allNum = true;
+        int dots = 0;
+        for(int i = 0; i < tok.length(); i++){
+            char c = tok.charAt(i);
+            if(i == 0 && (c == '-' || c == '+')) continue;
+            if(c == '.'){ dots++; if(dots > 1){ allNum = false; break; } continue; }
+            if(!Character.isDigit(c)){ allNum = false; break; }
+        }
+        if(allNum && !(tok.length() == 1 && (c0 == '-' || c0 == '+' || c0 == '.'))) return true;
+        // Identifier: disallow '-' unless it is a declared variable with valid non-numeric hyphen segments
+        if(!(Character.isLetter(c0) || c0 == '_' || (c0 >= 0x4E00 && c0 <= 0x9FFF))) return false;
+        boolean hasHyphen = false;
+        for(int i = 1; i < tok.length(); i++){
+            char c = tok.charAt(i);
+            if(c == '-'){
+                hasHyphen = true;
+                if(i + 1 >= tok.length()) return false;
+                char next = tok.charAt(i + 1);
+                if(!(Character.isLetter(next) || next == '_' || (next >= 0x4E00 && next <= 0x9FFF))) return false;
+            }else if(!(Character.isLetterOrDigit(c) || c == '_' || (c >= 0x4E00 && c <= 0x9FFF))){
+                return false;
+            }
+        }
+        if(isReservedHead(tok)) return false;
+        if(hasHyphen && !declaredVars.contains(tok) && !knownHyphenVars.contains(tok)) return false;
+        return true;
+    }
+
+    private static String condSymbolForJump(String op){
+        switch(op){
+            case "equal": return "==";
+            case "notEqual": return "!=";
+            case "lessThan": return "<";
+            case "lessThanEq": return "<=";
+            case "greaterThan": return ">";
+            case "greaterThanEq": return ">=";
+            case "strictEqual": return "===";
+            default: return "==";
+        }
+    }
+
+    private void emitOp(List<String> tok, String rawLine, int sugarIdx){
         String kind = get(tok, 1, "add");
         String dst = get(tok, 2, "result");
         String a = get(tok, 3, "a");
         String b = get(tok, 4, "b");
+        if(!isSafeDeclTarget(dst) || !isSafeCodeAtom(a) || (tok.size() > 4 && !isSafeCodeAtom(b))){
+            writeLine("__raw(" + TsExprBridge.quoteMlog(rawLine) + ");", sugarIdx);
+            return;
+        }
         String prefix = assignPrefix(dst);
         switch(kind){
             case "add": writeLine(prefix + a + " + " + b + ";", sugarIdx); return;
@@ -743,6 +1196,14 @@ public final class SugarToTs{
         String sub = get(tok, 1, "clear");
         TsCatalog.SubcommandSpec spec = TsCatalog.NAMESPACES.get("draw").get(sub);
         int argc = spec != null ? spec.inParams.length : 0;
+        for(int i = 0; i < argc; i++){
+            String v = get(tok, 2 + i, "0");
+            if("print".equals(sub) && i == 2) continue;
+            if(!isSafeCodeAtom(v)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx);
+                return;
+            }
+        }
         StringBuilder sb = new StringBuilder("draw.").append(sub).append('(');
         for(int i = 0; i < argc; i++){
             if(i > 0) sb.append(", ");
@@ -761,15 +1222,25 @@ public final class SugarToTs{
         String sub = get(tok, 1, "idle");
         if("within".equals(sub)){
             String dst = get(tok, 5, "result");
+            if(!isSafeDeclTarget(dst) || !allSafeAtoms(tok, 2, 5)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx); return;
+            }
             writeLine(assignPrefix(dst) + "ucontrol.within(" + get(tok, 2, "0") + ", " + get(tok, 3, "0") + ", " + get(tok, 4, "0") + ");", sugarIdx);
             return;
         }
         if("getBlock".equals(sub)){
-            writeDestructure(new String[]{get(tok, 4, "type"), get(tok, 5, "building"), get(tok, 6, "floor")}, "ucontrol.getBlock(" + get(tok, 2, "0") + ", " + get(tok, 3, "0") + ")", sugarIdx);
+            String t = get(tok, 4, "type"), b = get(tok, 5, "building"), f = get(tok, 6, "floor");
+            if(!isSafeDeclTarget(t) || !isSafeDeclTarget(b) || !isSafeDeclTarget(f) || !allSafeAtoms(tok, 2, 4)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx); return;
+            }
+            writeDestructure(new String[]{t, b, f}, "ucontrol.getBlock(" + get(tok, 2, "0") + ", " + get(tok, 3, "0") + ")", sugarIdx);
             return;
         }
         TsCatalog.SubcommandSpec spec = TsCatalog.NAMESPACES.get("ucontrol").get(sub);
         int argc = spec != null ? spec.inParams.length : 0;
+        if(!allSafeAtoms(tok, 2, 2 + argc)){
+            writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx); return;
+        }
         StringBuilder sb = new StringBuilder("ucontrol.").append(sub).append('(');
         for(int i = 0; i < argc; i++){
             if(i > 0) sb.append(", ");
@@ -786,10 +1257,20 @@ public final class SugarToTs{
         String found = get(tok, 7, "found");
         String bld = get(tok, 8, "building");
         if("ore".equals(sub)){
-            writeDestructure(new String[]{ox, oy, found}, "ulocate.ore(" + get(tok, 4, "@copper") + ")", sugarIdx);
+            String ore = get(tok, 4, "@copper");
+            if(!isSafeDeclTarget(ox) || !isSafeDeclTarget(oy) || !isSafeDeclTarget(found) || !isSafeCodeAtom(ore)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx); return;
+            }
+            writeDestructure(new String[]{ox, oy, found}, "ulocate.ore(" + ore + ")", sugarIdx);
         }else if("building".equals(sub)){
+            if(!isSafeDeclTarget(ox) || !isSafeDeclTarget(oy) || !isSafeDeclTarget(found) || !isSafeDeclTarget(bld)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx); return;
+            }
             writeDestructure(new String[]{ox, oy, found, bld}, "ulocate.building(\"" + get(tok, 2, "core") + "\", " + pyBool(get(tok, 3, "true")) + ")", sugarIdx);
         }else{
+            if(!isSafeDeclTarget(ox) || !isSafeDeclTarget(oy) || !isSafeDeclTarget(found) || !isSafeDeclTarget(bld)){
+                writeLine("__raw(" + TsExprBridge.quoteMlog(joinTokens(tok)) + ");", sugarIdx); return;
+            }
             writeDestructure(new String[]{ox, oy, found, bld}, "ulocate." + sub + "()", sugarIdx);
         }
     }
@@ -799,6 +1280,10 @@ public final class SugarToTs{
         String tail = pendingBlockTail.isEmpty() ? "" : pendingBlockTail.pop();
         if(!tail.isEmpty()){
             writeLine(tail, sugarIdx);
+        }
+        if(kind == BlockKind.RAW){
+            writeLine("__raw(\"blockend\");", sugarIdx);
+            return;
         }
         if(kind == BlockKind.SWITCH && inSwitchCase){
             indent = Math.max(0, indent - 1);
@@ -924,7 +1409,7 @@ public final class SugarToTs{
         }
         String op = get(tok, start + 1, "notEqual");
         String rhs = get(tok, start + 2, "false");
-        if("true".equals(first) && "notEqual".equals(op) && "false".equals(rhs)){
+        if("always".equals(op) || ("true".equals(first) && "notEqual".equals(op) && "false".equals(rhs))){
             return "true";
         }
         return first + " " + TsExprBridge.fromConditionOp(op) + " " + rhs;
@@ -1001,7 +1486,11 @@ public final class SugarToTs{
         if("__raw".equals(op) || "__debug".equals(op)) return;
         for(int i = 1; i < tok.size(); i++){
             String t = tok.get(i);
-            if(t.length() >= 2 && t.charAt(0) == '_'){
+
+
+            if(t.startsWith("__ls_") && t.length() > 5){
+                tok.set(i, "_ls_" + t.substring(5));
+            }else if(t.length() >= 2 && t.charAt(0) == '_'){
                 boolean allDigits = true;
                 for(int k = 1; k < t.length(); k++){
                     char c = t.charAt(k);

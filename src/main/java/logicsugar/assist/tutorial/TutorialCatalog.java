@@ -28,7 +28,7 @@ public final class TutorialCatalog{
         "https://github.com/DeterMination-Wind/LogicSugar/blob/main/docs/tutorials/";
 
     private static final Set<String> FIRST_ADD_TOPICS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-        "expr", "map", "uset", "chain", "span", "unit"
+        "expr", "map", "uset", "chain", "span", "unit", "unitpool", "flaglayout"
     )));
 
     private static final Set<String> ENGLISH_DOCS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
@@ -130,10 +130,22 @@ public final class TutorialCatalog{
                 + "pforbegin i 0 8 pool 3\n"
                 + "    set a i\n"
                 + "blockend");
-                register(entries, "unit", "unit-control.md",
+        register(entries, "unit", "unit-control.md",
             "unitfor 4 @flare u -1\n"
                 + "    ucontrol move @thisx @thisy 0 0 0\n"
                 + "blockend");
+
+        register(entries, "unitpool", "unit-control.md",
+            "unitpool squad 4 unit\n"
+                + "unitpoolop squad set 0 @unit ~\n"
+                + "unitpoolop squad bind 0 ~ ~\n"
+                + "unitpoolop squad get 0 ~ u");
+
+        register(entries, "flaglayout", "unit-control.md",
+            "flaglayout wf \"owner:16, slot:6, state:4\"\n"
+                + "datacall pack f \"wf, 1001, 2, 1\"\n"
+                + "datacall set ~ \"wf, @unit, ~qstate~q, 2\"\n"
+                + "datacall get st \"wf, @unit, ~qstate~q\"");
 
         register(entries, "array", "array.md",
             "array buf cell1 0 16\n"
@@ -255,6 +267,9 @@ types.put("unitbind", "unit");
         types.put("unitnext", "unit");
         types.put("unitfor", "unit");
         types.put("unitfree", "unit");
+        types.put("unitpool", "unitpool");
+        types.put("unitpoolop", "unitpool");
+        types.put("flaglayout", "flaglayout");
         types.put("array", "array");
         types.put("arrayinit", "array");
         types.put("matrix", "matrix");

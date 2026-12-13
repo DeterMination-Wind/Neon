@@ -4,28 +4,22 @@
 
 ## 中文
 
-### 本次新增
-
-- **内置 LogicSugar 升级到 v6.4.1，新增「回车接受自动补全」设置开关，关闭后仅使用 Tab 接受补全而回车保持正常换行**
-
 ### 本次修复
 
-- **补全了设置面板与区域标注界面的全部中英文翻译，不再显示原始键名**
-- **修复了工具栏、代码向导、颜色选择器与快捷键设置中多个按钮悬停时文字换行或跳动的问题**
-- **修复了代码视图中从下往上拖动选择文本时视图弹回底部的问题**
-- **修复了桌面端积木模式自动补全弹窗在高分屏下尺寸裁切与图层错位的问题**
-- **修复了代码视图与积木模式反复切换时 `for` 循环退化为 `while` 循环的问题**
+- **内置 LogicSugar 升级到 v6.4.2，修复代码视图按回车或 Tab 确认自动补全后额外插入换行或空格的问题**
+- **修复代码视图使用 Shift 加方向上键或 Ctrl 加 Shift 加 Home 向上扩展选区失效的问题**
+- **修复高分屏与高缩放下自动补全弹窗滚动偏移、长常量名与说明重叠、透字以及多处弹窗尺寸溢出的问题**
+- **修复设置页与菜单中部分按钮偏窄或换行，以及提示弹窗出现原始星号和错误语言名称的问题**
+- **修复 Python 模式下嵌套 `match` 缩进错乱、内层循环 `break` 被删、整除运算符 `//` 被当作注释以及带表达式边界的 `range` 退化为 `while` 的问题**
+- **修复 `offloaddef void`、`select always`、`op atan2` 以及省略初值与步长的 `for` 循环在代码视图与积木模式往返切换时失真或退化的问题**
 
 ## English
 
-### Added
-
-- **Bundled LogicSugar is updated to v6.4.1, adding an "Enter accepts autocomplete" setting so Enter can stay a normal newline while Tab still accepts suggestions**
-
 ### Fixed
 
-- **Added missing Chinese and English translations across the settings panel and region mark UI so raw keys no longer appear**
-- **Fixed button label wrapping and layout jumping on hover across the code editor toolbar, code guide, color picker, and hotkey settings**
-- **Fixed upward drag text selection snapping the scroll position back to the bottom in Code View**
-- **Fixed desktop block-mode autocomplete popup clipping and layer misalignment on high-DPI displays**
-- **Fixed `for` loops degenerating into `while` loops when switching repeatedly between Code View and block mode**
+- **Bundled LogicSugar is updated to v6.4.2, fixing extra newlines or spaces inserted right after accepting autocomplete with Enter or Tab in Code View**
+- **Fixed upward keyboard selection with Shift plus Up and Ctrl plus Shift plus Home failing to extend or scroll in Code View**
+- **Fixed autocomplete popup scroll scaling, long constant label collisions, background bleed-through, and oversized dialogs on high-DPI displays**
+- **Fixed tight or wrapping buttons in settings and menus, raw asterisks in the MDT notice, and hardcoded language labels in the unsaved close prompt**
+- **Fixed Python nested `match` indentation, stripped inner-loop `break`, `//` floor division being lexed as comments, and expression-bounded `range` loops degenerating into `while`**
+- **Fixed `offloaddef void`, `select always`, `op atan2`, and `for` loops with omitted init and step losing semantics or degenerating across Code View and block mode round-trips**

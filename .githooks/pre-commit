@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+python3 tools/check_repo_rules.py --staged

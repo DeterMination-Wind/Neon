@@ -6,7 +6,7 @@ plugins{
 def releaseArtifactBaseName = "Neon"
 
 group = "bektools"
-version = "200004"
+version = "200005"
 
 java{
     sourceCompatibility = JavaVersion.VERSION_17

@@ -6,16 +6,12 @@
 
 ### 本次修复
 
-- **内置 LogicSugar 升级到 v6.4.4，修复代码视图中行号字号偏大且达到三位行号时发生溢出的问题**
-- **修复代码视图中使用 `Math.*` 表达式时重复生成临时减法指令以及连字符变量名无法直接编译的问题**
-- **修复代码视图自动补全无法识别带 `-` 连字符变量名的问题**
-- **修复移动端积木视图输入框点击文本框或补全项时输入法意外收起的问题**
+- **内置 LogicSugar 升级到 v6.4.5，修复打开逻辑编辑页面未做修改直接退出仍会重新运行一次逻辑的问题**
+- **修复逻辑编辑器「复制到剪贴板」「复制已编译代码」及「从剪贴板导入」时跳转标签名丢失的问题**
 
 ## English
 
 ### Fixed
 
-- **Bundled LogicSugar is updated to v6.4.4, fixing oversized line-number digits and three-digit line-number overflow in Code View**
-- **Fixed `Math.*` expressions emitting duplicate temporary subtraction instructions and hyphenated variable names failing to compile directly in Code View**
-- **Fixed Code View autocomplete failing to recognize variable names containing hyphens**
-- **Fixed the soft keyboard collapsing when tapping the text field or completion badges inside the mobile block input dialog**
+- **Bundled LogicSugar is updated to v6.4.5, fixing processors restarting when closing the logic editor without making any changes**
+- **Fixed jump label names being lost when using Copy to Clipboard, Copy Compiled, and Import from Clipboard in the logic editor**

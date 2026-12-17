@@ -6,12 +6,12 @@
 
 ### 本次修复
 
-- **内置 LogicSugar 升级到 v6.4.5，修复打开逻辑编辑页面未做修改直接退出仍会重新运行一次逻辑的问题**
-- **修复逻辑编辑器「复制到剪贴板」「复制已编译代码」及「从剪贴板导入」时跳转标签名丢失的问题**
+- **内置 LogicSugar 升级到 v6.4.6，修复手机端从剪贴板导入后退出重进或多次切换积木/代码视图时跳转标签名退回 `L0`/`L1` 的问题**
+- **修复程序末尾跳转标签（`idx == stmtCount`）在保存和导出时被过滤的问题**
 
 ## English
 
 ### Fixed
 
-- **Bundled LogicSugar is updated to v6.4.5, fixing processors restarting when closing the logic editor without making any changes**
-- **Fixed jump label names being lost when using Copy to Clipboard, Copy Compiled, and Import from Clipboard in the logic editor**
+- **Bundled LogicSugar is updated to v6.4.6, fixing jump label names reverting to `L0`/`L1` on mobile after importing from clipboard, reopening the editor, or switching between Block and Code views**
+- **Fixed trailing jump labels (`idx == stmtCount`) being dropped during save and export**

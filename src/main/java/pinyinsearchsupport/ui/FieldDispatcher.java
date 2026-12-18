@@ -814,17 +814,6 @@ public final class FieldDispatcher{
             return sameActorRefs(table, actorRefs);
         }
 
-        static boolean sameActors(Table table, Seq<Element> expected){
-            if(table == null || expected == null) return false;
-            Seq<Cell> cells = table.getCells();
-            if(cells == null || cells.size != expected.size) return false;
-            for(int i = 0; i < cells.size; i++){
-                Cell<?> c = cells.get(i);
-                if(c == null || c.get() != expected.get(i)) return false;
-            }
-            return true;
-        }
-
         private static boolean sameActorRefs(Table table, Seq<WeakReference<Element>> expected){
             if(table == null || expected == null) return false;
             Seq<Cell> cells = table.getCells();

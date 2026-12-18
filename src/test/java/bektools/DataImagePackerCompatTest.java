@@ -18,6 +18,7 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.net.URLClassLoader;
+import java.util.Random;
 
 public final class DataImagePackerCompatTest{
     private static final Field managerPacker = field(DataManager.class, "packer");
@@ -42,40 +43,54 @@ public final class DataImagePackerCompatTest{
     }
 
     private static void testTransferAndSafeUnload() throws Exception{
-        Core.atlas = new TextureAtlas();
-        DataManager manager = new DataManager();
-        DataImagePacker original = packer(manager);
-
-        TextureAtlas patch = new TextureAtlas();
-        MockTexture firstTexture = new MockTexture();
-        MockTexture secondTexture = new MockTexture();
-        AtlasRegion firstRegion = patch.addRegion("compat-first", firstTexture, 0, 0, 1, 1);
-        AtlasRegion secondRegion = patch.addRegion("compat-second", secondTexture, 0, 0, 1, 1);
-        patchAtlas.set(original, patch);
-
-        Core.atlas.getTextures().addAll(patch.getTextures());
-        Core.atlas.getRegionMap().putAll(patch.getRegionMap());
-        AtlasRegion replacementRegion = new AtlasRegion(secondTexture, 0, 0, 1, 1);
-        replacementRegion.name = secondRegion.name;
-        Core.atlas.getRegionMap().put(secondRegion.name, replacementRegion);
-
-        check(DataImagePackerCompat.install(manager), "safe packer was not installed");
-        DataImagePacker safe = packer(manager);
-        check(safe != original, "unsafe packer was retained");
-        check(patchAtlas.get(original) == null, "old packer retained the patch atlas");
-        check(patchAtlas.get(safe) == patch, "patch atlas was not transferred");
-
-        safe.unload();
-        check(!Core.atlas.getTextures().contains(firstTexture), "first texture remained in Core.atlas");
-        check(!Core.atlas.getTextures().contains(secondTexture), "second texture remained in Core.atlas");
-        check(Core.atlas.getRegionMap().get(firstRegion.name) == null, "owned region mapping remained in Core.atlas");
-        check(Core.atlas.getRegionMap().get(secondRegion.name) == replacementRegion,
-            "a newer region mapping with the same name was removed");
-        check(patchAtlas.get(safe) == null, "safe packer retained the disposed patch atlas");
-        check(firstTexture.disposeCount == 1 && secondTexture.disposeCount == 1, "patch textures were not disposed once");
-
-        safe.unload();
-        check(firstTexture.disposeCount == 1 && secondTexture.disposeCount == 1, "second unload was not a no-op");
+        Random random = new Random(0xA71A5L);
+        for(int trial = 0; trial < 128; trial++){
+            Core.atlas = new TextureAtlas();
+            DataManager manager = new DataManager();
+            DataImagePacker original = packer(manager);
+            TextureAtlas patch = new TextureAtlas();
+            MockTexture other = new MockTexture();
+            AtlasRegion unrelated = Core.atlas.addRegion("base", other, 0, 0, 1, 1);
+            int count = trial % 33;
+            MockTexture[] owned = new MockTexture[count];
+            AtlasRegion[] expected = new AtlasRegion[count];
+            for(int i = 0; i < count; i++){
+                // Several names can refer to one texture. A newer mapping can reuse its name.
+                owned[i] = i > 0 && random.nextBoolean() ? owned[random.nextInt(i)] : new MockTexture();
+                patch.addRegion("patch-" + i, owned[i], 0, 0, 1, 1);
+            }
+            Core.atlas.getTextures().addAll(patch.getTextures());
+            Core.atlas.getRegionMap().putAll(patch.getRegionMap());
+            for(int i = 0; i < count; i++){
+                String name = "patch-" + i;
+                switch(random.nextInt(4)){
+                    case 0 -> Core.atlas.getRegionMap().remove(name);
+                    case 1, 2 -> {
+                        MockTexture texture = random.nextBoolean() ? owned[i] : other;
+                        expected[i] = new AtlasRegion(texture, 0, 0, 1, 1);
+                        expected[i].name = name;
+                        Core.atlas.getRegionMap().put(name, expected[i]);
+                    }
+                }
+            }
+            patchAtlas.set(original, patch);
+            String context = " (trial " + trial + ")";
+            check(DataImagePackerCompat.install(manager), "install" + context);
+            DataImagePacker safe = packer(manager);
+            check(safe != original && patchAtlas.get(original) == null, "old packer retained ownership" + context);
+            check(patchAtlas.get(safe) == patch, "patch was not transferred" + context);
+            for(int repeat = 0; repeat < 3; repeat++){
+                safe.unload();
+                check(patchAtlas.get(safe) == null, "safe packer retained disposed patch" + context);
+                check(Core.atlas.getRegionMap().get("base") == unrelated, "unrelated region removed" + context);
+                check(other.disposeCount == 0 && Core.atlas.getTextures().contains(other), "unrelated texture" + context);
+                for(int i = 0; i < count; i++){
+                    check(!Core.atlas.getTextures().contains(owned[i]), "owned texture retained" + context);
+                    check(owned[i].disposeCount == 1, "expected one dispose" + context);
+                    check(Core.atlas.getRegionMap().get("patch-" + i) == expected[i], "region " + i + context);
+                }
+            }
+        }
     }
 
     private static void testLifecycleHooks() throws Exception{

@@ -205,9 +205,13 @@ public final class NeonArchitectureRulesTest{
         String[] requiredTasks = new String[]{
             "dataImagePackerCompatTest",
             "pinyinScopeContextTest",
+            "reconnectSearchTest",
+            "compilerPropertyTest",
             "versionUtilTest",
             "androidHostInterfaceDefaultMethodTest",
             "neonArchitectureRulesTest",
+            "blockEditorPropertyTest",
+            "standaloneUpdateCheckTest",
             "repoRulesCheck"
         };
         for(String task : requiredTasks){

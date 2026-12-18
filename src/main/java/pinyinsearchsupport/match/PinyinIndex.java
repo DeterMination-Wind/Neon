@@ -8,7 +8,6 @@ import net.sourceforge.pinyin4j.format.HanyuPinyinOutputFormat;
 import net.sourceforge.pinyin4j.format.HanyuPinyinToneType;
 import net.sourceforge.pinyin4j.format.HanyuPinyinVCharType;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
@@ -16,6 +15,7 @@ import java.util.Map;
 public final class PinyinIndex{
     static final int MAX_CACHE_ENTRIES = 2048;
     static final int MAX_INDEX_CODE_POINTS = 512;
+    private static final String[] NO_READINGS = new String[0];
     private static final int MAX_PINYIN4J_ERRORS = 8;
 
     private static final HanyuPinyinOutputFormat format = new HanyuPinyinOutputFormat();
@@ -42,7 +42,8 @@ public final class PinyinIndex{
 
         String stripped;
         try{
-            stripped = Strings.stripColors(raw);
+            // Arc only recognizes markup starting with '['. Keep plain cache hits allocation-free.
+            stripped = raw.indexOf('[') < 0 ? raw : Strings.stripColors(raw);
         }catch(Throwable t){
             stripped = raw;
         }
@@ -104,68 +105,37 @@ public final class PinyinIndex{
 
     private static Profile build(String text){
         int len = text.length();
-        ArrayList<String[]> tokenList = new ArrayList<String[]>(Math.min(len, MAX_INDEX_CODE_POINTS));
-        StringBuilder primaryBuf = new StringBuilder(Math.min(len * 2, MAX_INDEX_CODE_POINTS * 4));
-        StringBuilder initialsBuf = new StringBuilder(Math.min(len, MAX_INDEX_CODE_POINTS));
-        StringBuilder lowerBuf = new StringBuilder(len);
+        String[][] tokens = new String[text.codePointCount(0, len)][];
+        StringBuilder primary = new StringBuilder(len * 2);
+        StringBuilder initials = new StringBuilder(len);
+        StringBuilder lower = new StringBuilder(len);
 
-        int i = 0;
-        while(i < len){
+        for(int i = 0, token = 0; i < len; token++){
             int cp = text.codePointAt(i);
-            int charCount = Character.charCount(cp);
-            i += charCount;
+            i += Character.charCount(cp);
+            tokens[token] = NO_READINGS;
+            if(Character.isISOControl(cp) || (cp >= Character.MIN_SURROGATE && cp <= Character.MAX_SURROGATE)) continue;
 
-            if(Character.isISOControl(cp)){
-                tokenList.add(new String[0]);
-                continue;
+            int lowerCp = Character.toLowerCase(cp);
+            lower.appendCodePoint(lowerCp);
+            boolean cjk = isCjk(cp);
+            if(!cjk && !Character.isLetterOrDigit(cp)) continue;
+
+            String[] readings = cp <= Character.MAX_VALUE && cjk ? lookupPinyin((char)cp) : null;
+            if(readings == null){
+                String literal = lowerCp <= Character.MAX_VALUE
+                    ? String.valueOf((char)lowerCp) : new String(Character.toChars(lowerCp));
+                readings = new String[]{literal};
             }
-
-            if(charCount == 1){
-                char c = (char)cp;
-                // Skip unpaired surrogates safely.
-                if(Character.isSurrogate(c)){
-                    tokenList.add(new String[0]);
-                    continue;
-                }
-                char lowerChar = Character.toLowerCase(c);
-                lowerBuf.append(lowerChar);
-
-                if(isCjk(cp)){
-                    String[] uniq = lookupPinyin(c);
-                    if(uniq != null && uniq.length > 0){
-                        tokenList.add(uniq);
-                        primaryBuf.append(uniq[0]);
-                        initialsBuf.append(uniq[0].charAt(0));
-                    }else{
-                        String s = String.valueOf(c);
-                        tokenList.add(new String[]{s});
-                        primaryBuf.append(c);
-                        initialsBuf.append(c);
-                    }
-                }else if(Character.isLetterOrDigit(c)){
-                    String s = String.valueOf(lowerChar);
-                    tokenList.add(new String[]{s});
-                    primaryBuf.append(lowerChar);
-                    initialsBuf.append(lowerChar);
-                }else{
-                    tokenList.add(new String[0]);
-                }
-            }else{
-                int lowerCp = Character.toLowerCase(cp);
-                lowerBuf.appendCodePoint(lowerCp);
-                if(Character.isLetterOrDigit(cp) || isCjk(cp)){
-                    String s = new String(Character.toChars(lowerCp));
-                    tokenList.add(new String[]{s});
-                    primaryBuf.append(s);
-                    initialsBuf.append(s);
-                }else{
-                    tokenList.add(new String[0]);
-                }
-            }
+            tokens[token] = readings;
+            primary.append(readings[0]);
+            initials.appendCodePoint(readings[0].codePointAt(0));
         }
+        return new Profile(text, lower.toString(), primary.toString(), initials.toString(), tokens);
+    }
 
-        String[][] tokens = tokenList.toArray(new String[0][]);
-        return new Profile(text, lowerBuf.toString(), primaryBuf.toString(), initialsBuf.toString(), tokens);
+    static int letterBit(char c){
+        return c >= 'a' && c <= 'z' ? 1 << (c - 'a') : 0;
     }
 
     private static String[] lookupPinyin(char c){
@@ -225,6 +195,7 @@ public final class PinyinIndex{
         public final String pinyinFull;
         public final String initials;
         public final String[][] tokens;
+        final int readingLetters;
 
         Profile(String raw, String lower, String pinyinFull, String initials, String[][] tokens){
             this.raw = raw;
@@ -232,6 +203,16 @@ public final class PinyinIndex{
             this.pinyinFull = pinyinFull;
             this.initials = initials;
             this.tokens = tokens;
+
+            int letters = 0;
+            for(String[] candidates : tokens){
+                for(String reading : candidates){
+                    for(int i = 0; i < reading.length(); i++){
+                        letters |= letterBit(reading.charAt(i));
+                    }
+                }
+            }
+            readingLetters = letters;
         }
     }
 }

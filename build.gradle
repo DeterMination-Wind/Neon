@@ -92,45 +92,33 @@ tasks.withType(Jar).configureEach{
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
-tasks.register("dataImagePackerCompatTest", JavaExec){
-    group = "verification"
-    description = "Runs the Neon DataImagePacker compatibility regression test."
-    dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
-    mainClass.set("bektools.DataImagePackerCompatTest")
+def regressionTests = [
+    dataImagePackerCompatTest: 'bektools.DataImagePackerCompatTest',
+    pinyinScopeContextTest: 'pinyinsearchsupport.ui.PinyinScopeContextTest',
+    reconnectSearchTest: 'powergridminimap.ReconnectSearchTest',
+    compilerPropertyTest: 'mindustry.logic.CompilerPropertyTest',
+    versionUtilTest: 'modupdater.features.VersionUtilTest',
+    androidHostInterfaceDefaultMethodTest: 'bektools.AndroidHostInterfaceDefaultMethodTest',
+    neonArchitectureRulesTest: 'bektools.NeonArchitectureRulesTest',
+    blockEditorPropertyTest: 'logicsugar.assist.autocomplete.BlockEditorPropertyTest',
+    standaloneUpdateCheckTest: 'bektools.update.StandaloneUpdateCheckTest'
+]
+
+regressionTests.each{ taskName, entryPoint ->
+    tasks.register(taskName, JavaExec){
+        group = "verification"
+        description = "Runs " + entryPoint
+        dependsOn tasks.named("testClasses")
+        classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
+        mainClass.set(entryPoint)
+    }
 }
 
-tasks.register("pinyinScopeContextTest", JavaExec){
-    group = "verification"
-    description = "Runs the PinyinSearchSupport scene-scope regression test."
-    dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
-    mainClass.set("pinyinsearchsupport.ui.PinyinScopeContextTest")
-}
-
-tasks.register("versionUtilTest", JavaExec){
-    group = "verification"
-    description = "Runs the Neon release-label/version-code regression test."
-    dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
-    mainClass.set("modupdater.features.VersionUtilTest")
-}
-
-tasks.register("androidHostInterfaceDefaultMethodTest", JavaExec){
-    group = "verification"
-    description = "Fails if any concrete Neon class introduces an arc.*/mindustry.* host interface without overriding its Java 8 default methods."
-    dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
-    mainClass.set("bektools.AndroidHostInterfaceDefaultMethodTest")
+tasks.named("androidHostInterfaceDefaultMethodTest"){
     args(sourceSets.main.output.classesDirs.files.collect{ it.absolutePath })
 }
 
-tasks.register("neonArchitectureRulesTest", JavaExec){
-    group = "verification"
-    description = "Enforces Neon architectural boundaries and invariants converted from AGENTS.md."
-    dependsOn tasks.named("testClasses")
-    classpath = sourceSets.test.runtimeClasspath + files('tools/deps/g3d.jar')
-    mainClass.set("bektools.NeonArchitectureRulesTest")
+tasks.named("neonArchitectureRulesTest"){
     args(projectDir.absolutePath)
 }
 
@@ -144,9 +132,13 @@ tasks.register("repoRulesCheck", Exec){
 tasks.named("test").configure{
     dependsOn tasks.named("dataImagePackerCompatTest")
     dependsOn tasks.named("pinyinScopeContextTest")
+    dependsOn tasks.named("reconnectSearchTest")
+    dependsOn tasks.named("compilerPropertyTest")
     dependsOn tasks.named("versionUtilTest")
     dependsOn tasks.named("androidHostInterfaceDefaultMethodTest")
     dependsOn tasks.named("neonArchitectureRulesTest")
+    dependsOn tasks.named("blockEditorPropertyTest")
+    dependsOn tasks.named("standaloneUpdateCheckTest")
     dependsOn tasks.named("repoRulesCheck")
 }
 

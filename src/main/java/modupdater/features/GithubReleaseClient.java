@@ -114,7 +114,7 @@ public final class GithubReleaseClient{
         }
 
         Collections.sort(out, (a, b) -> {
-            int c = VersionUtil.compareVersions(b.version, a.version);
+            int c = VersionUtil.compareForRepo(repo, b.version, a.version);
             if(c != 0) return c;
             if(a.preRelease != b.preRelease) return a.preRelease ? 1 : -1;
             return a.tag.compareToIgnoreCase(b.tag);
@@ -124,6 +124,10 @@ public final class GithubReleaseClient{
     }
 
     public static ReleaseInfo pickLatestRelease(ArrayList<ReleaseInfo> releases){
+        return pickLatestRelease(null, releases);
+    }
+
+    static ReleaseInfo pickLatestRelease(String repo, ArrayList<ReleaseInfo> releases){
         if(releases == null || releases.isEmpty()) return null;
 
         ReleaseInfo bestStable = null;
@@ -131,10 +135,10 @@ public final class GithubReleaseClient{
         for(ReleaseInfo r : releases){
             if(r == null || r.version.isEmpty()) continue;
 
-            if(bestAny == null || VersionUtil.compareVersions(r.version, bestAny.version) > 0){
+            if(bestAny == null || VersionUtil.compareForRepo(repo, r.version, bestAny.version) > 0){
                 bestAny = r;
             }
-            if(!r.preRelease && (bestStable == null || VersionUtil.compareVersions(r.version, bestStable.version) > 0)){
+            if(!r.preRelease && (bestStable == null || VersionUtil.compareForRepo(repo, r.version, bestStable.version) > 0)){
                 bestStable = r;
             }
         }

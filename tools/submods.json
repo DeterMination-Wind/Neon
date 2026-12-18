@@ -6,6 +6,7 @@
       "localPath": "../Power-Grid-Minimap-repo-clone",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/powergridminimap",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "mainClassFile": "PowerGridMinimapMod.java",
       "bundlesDir": "src/main/resources/bundles"
     },
@@ -17,7 +18,7 @@
       "javaPackageDir": "src/main/java/stealthpath",
       "mainClassFile": "StealthPathMod.java",
       "bundlesDir": "src/main/resources/bundles",
-      "preserveJavaFiles": ["StealthPathModX.java"]
+      "preserveJavaFiles": ["StealthPathModX.java", "GithubUpdateCheck.java"]
     },
     {
       "id": "rbm",
@@ -25,6 +26,7 @@
       "localPath": "../Radial-Build-Menu-hud-",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/radialbuildmenu",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "mainClassFile": "RadialBuildMenuMod.java",
       "bundlesDir": "src/main/resources/bundles"
     },
@@ -128,6 +130,7 @@
       "localPath": "../betterMiniMap",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/betterminimap",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "mainClassFile": "BetterMiniMapMod.java",
       "bundlesDir": "src/main/resources/bundles",
       "injectBekHooks": false
@@ -172,6 +175,7 @@
       "localPath": "../ServerPlayerDataBase",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/serverplayerdatabase",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "mainClassFile": "ServerPlayerDataBaseMod.java",
       "bundlesDir": "src/main/resources/bundles",
       "allowNoGit": true
@@ -182,6 +186,7 @@
       "localPath": "../betterMapEditor",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/bettermapeditor",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "extraJavaDirs": [
         "src/main/java/mindustry/maps/filters"
       ],
@@ -195,6 +200,7 @@
       "localPath": "../BetterProjectorOverlay",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/betterprojectoroverlay",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "mainClassFile": "BetterProjectorOverlayMod.java",
       "bundlesDir": "src/main/resources/bundles",
       "injectBekHooks": false
@@ -262,6 +268,7 @@
       "localPath": "../BetterPolyAi",
       "trackUpstream": true,
       "javaPackageDir": "src/main/java/betterpolyai",
+      "preserveJavaFiles": ["GithubUpdateCheck.java"],
       "mainClassFile": "BetterPolyAiMod.java",
       "bundlesDir": "src/main/resources/bundles",
       "injectBekHooks": false

@@ -233,7 +233,16 @@ public final class CompletionEngine{
 
         // 5. Built-in mlog literals & Code View's TsCompletionEngine for all @ symbols
         // (live content, localized Chinese names, built-ins, @__ constants, LAccess sensors).
-        if(ctx.explicitAt){
+        if(!ctx.explicitAt){
+            for(String builtin : BUILTIN_VARS){
+                if(seen.add(builtin)){
+                    addMatch(out, builtin, builtin, "mlog builtin", Kind.BUILTIN,
+                        ctx.replaceStart, 0, lowerPrefix, 620);
+                }
+            }
+        }
+        if(ctx.explicitAt || !lowerPrefix.isEmpty()){
+            int bonus = ctx.explicitAt ? 600 : 560;
             boolean zhLocale = isChineseLocale();
             List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
             for(TsCompletionItem ti : tsItems){
@@ -243,27 +252,7 @@ public final class CompletionEngine{
                 String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
                 if(detail == null || detail.isEmpty()) detail = ti.detail;
                 out.add(new CompletionItem(ti.label, ti.insertText, detail, mappedKind,
-                    ctx.replaceStart, ti.cursorOffset, 600 + ti.score));
-            }
-        }else{
-            for(String builtin : BUILTIN_VARS){
-                if(seen.add(builtin)){
-                    addMatch(out, builtin, builtin, "mlog builtin", Kind.BUILTIN,
-                        ctx.replaceStart, 0, lowerPrefix, 620);
-                }
-            }
-            if(!lowerPrefix.isEmpty()){
-                boolean zhLocale = isChineseLocale();
-                List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
-                for(TsCompletionItem ti : tsItems){
-                    if(!seen.add(ti.label)) continue;
-                    Kind mappedKind = ti.kind == TsCompletionItem.Kind.SENSOR ? Kind.SENSOR
-                        : (ti.kind == TsCompletionItem.Kind.AT_VAR ? Kind.BUILTIN : Kind.CONSTANT);
-                    String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
-                    if(detail == null || detail.isEmpty()) detail = ti.detail;
-                    out.add(new CompletionItem(ti.label, ti.insertText, detail, mappedKind,
-                        ctx.replaceStart, ti.cursorOffset, 560 + ti.score));
-                }
+                    ctx.replaceStart, ti.cursorOffset, bonus + ti.score));
             }
         }
 

@@ -4359,11 +4359,9 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         }
 
         private ReconnectResult findReconnectPoint(int graphA, int graphB){
-            float range = ((PowerNode)Blocks.powerNodeLarge).laserRange * tilesize;
-
             //collect tiles for each graph (power tiles only; faster and reflects actual graph connectivity)
             IntSeq tilesA = new IntSeq();
-            IntSet tilesB = new IntSet();
+            IntSeq tilesB = new IntSeq();
 
             int w = world.width();
             int h = world.height();
@@ -4383,107 +4381,11 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
 
             if(tilesA.isEmpty() || tilesB.isEmpty()) return null;
 
-            //compute bbox to limit BFS
-            int minx = w, miny = h, maxx = -1, maxy = -1;
-            for(int i = 0; i < tilesA.size; i++){
-                int pos = tilesA.get(i);
-                int x = Point2.x(pos);
-                int y = Point2.y(pos);
-                if(x < minx) minx = x;
-                if(y < miny) miny = y;
-                if(x > maxx) maxx = x;
-                if(y > maxy) maxy = y;
-            }
-            IntSeq tilesBSeq = new IntSeq();
-            tilesB.each(tilesBSeq::add);
-            for(int i = 0; i < tilesBSeq.size; i++){
-                int pos = tilesBSeq.get(i);
-                int x = Point2.x(pos);
-                int y = Point2.y(pos);
-                if(x < minx) minx = x;
-                if(y < miny) miny = y;
-                if(x > maxx) maxx = x;
-                if(y > maxy) maxy = y;
-            }
-
-            int margin = (int)Math.ceil((range / tilesize) * 2f) + 2;
-            int bx0 = Math.max(0, minx - margin);
-            int by0 = Math.max(0, miny - margin);
-            int bx1 = Math.min(w - 1, maxx + margin);
-            int by1 = Math.min(h - 1, maxy + margin);
-            int bw = bx1 - bx0 + 1;
-            int bh = by1 - by0 + 1;
-            int area = bw * bh;
-
-            //visited + predecessor within bbox coordinates
-            boolean[] visited = new boolean[area];
-            int[] prev = new int[area];
-            Arrays.fill(prev, -1);
-            IntQueue q = new IntQueue();
-
-            //seed queue with all A tiles
-            for(int i = 0; i < tilesA.size; i++){
-                int pos = tilesA.get(i);
-                int x = Point2.x(pos);
-                int y = Point2.y(pos);
-                if(x < bx0 || y < by0 || x > bx1 || y > by1) continue;
-                int lx = x - bx0, ly = y - by0;
-                int li = lx + ly * bw;
-                if(!visited[li]){
-                    visited[li] = true;
-                    q.addLast(li);
-                }
-            }
-
-            int hitLocal = -1;
-            int hitWorldPos = -1;
-
-            while(q.size > 0){
-                int li = q.removeFirst();
-                int lx = li % bw;
-                int ly = li / bw;
-                int wx = bx0 + lx;
-                int wy = by0 + ly;
-                int wpos = Point2.pack(wx, wy);
-
-                if(tilesB.contains(wpos)){
-                    hitLocal = li;
-                    hitWorldPos = wpos;
-                    break;
-                }
-
-                //4-dir
-                expandBfs(li, lx + 1, ly, bw, bh, visited, prev, q);
-                expandBfs(li, lx - 1, ly, bw, bh, visited, prev, q);
-                expandBfs(li, lx, ly + 1, bw, bh, visited, prev, q);
-                expandBfs(li, lx, ly - 1, bw, bh, visited, prev, q);
-            }
-
-            if(hitLocal == -1 || hitWorldPos == -1) return null;
-
-            //trace back to nearest A tile in bbox
-            int cur = hitLocal;
-            int last = cur;
-            while(prev[cur] != -1){
-                last = cur;
-                cur = prev[cur];
-            }
-
-            //cur is some seed tile; translate to world
-            int axTile = bx0 + (cur % bw);
-            int ayTile = by0 + (cur / bw);
-            int bxTile = Point2.x(hitWorldPos);
-            int byTile = Point2.y(hitWorldPos);
-
-            float ax = (axTile + 0.5f) * tilesize;
-            float ay = (ayTile + 0.5f) * tilesize;
-            float bx = (bxTile + 0.5f) * tilesize;
-            float by = (byTile + 0.5f) * tilesize;
-
-            float dist = Mathf.dst(ax, ay, bx, by);
-            if(dist > range * 2f){
-                //still return midpoint, but it may require multiple nodes
-            }
+            ReconnectSearch.Pair pair = ReconnectSearch.closest(tilesA, tilesB);
+            float ax = (Point2.x(pair.from()) + 0.5f) * tilesize;
+            float ay = (Point2.y(pair.from()) + 0.5f) * tilesize;
+            float bx = (Point2.x(pair.to()) + 0.5f) * tilesize;
+            float by = (Point2.y(pair.to()) + 0.5f) * tilesize;
 
             float midX = (ax + bx) / 2f;
             float midY = (ay + by) / 2f;
@@ -4498,16 +4400,6 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             res.ax = ax; res.ay = ay; res.bx = bx; res.by = by;
             res.midX = snapX; res.midY = snapY;
             return res;
-        }
-
-        private int expandBfs(int from, int nx, int ny, int bw, int bh, boolean[] visited, int[] prev, IntQueue q){
-            if(nx < 0 || ny < 0 || nx >= bw || ny >= bh) return -1;
-            int ni = nx + ny * bw;
-            if(visited[ni]) return -1;
-            visited[ni] = true;
-            prev[ni] = from;
-            q.addLast(ni);
-            return -1;
         }
     }
 

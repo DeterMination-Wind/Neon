@@ -380,10 +380,10 @@ public final class ModUpdateCenter{
 
             entry.releases.clear();
             entry.releases.addAll(releases);
-            entry.latest = GithubReleaseClient.pickLatestRelease(releases);
+            entry.latest = GithubReleaseClient.pickLatestRelease(entry.repo, releases);
             entry.selected = entry.latest;
             if(entry.latest != null && !entry.latest.version.isEmpty() && !entry.currentVersion.isEmpty()){
-                entry.compareLatest = VersionUtil.compareVersions(entry.latest.version, entry.currentVersion);
+                entry.compareLatest = VersionUtil.compareForRepo(entry.repo, entry.latest.version, entry.currentVersion);
             }
             fetchEntry(needsFetch, index + 1, fresh, startupPrompt);
         }, err -> fallbackRaw(entry, () -> fetchEntry(needsFetch, index + 1, fresh, startupPrompt)));
@@ -396,7 +396,7 @@ public final class ModUpdateCenter{
             entry.latest = rel;
             entry.selected = rel;
             if(!entry.currentVersion.isEmpty()){
-                entry.compareLatest = VersionUtil.compareVersions(rel.version, entry.currentVersion);
+                entry.compareLatest = VersionUtil.compareForRepo(entry.repo, rel.version, entry.currentVersion);
             }
             done.run();
         }, err -> {

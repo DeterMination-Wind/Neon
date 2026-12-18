@@ -32,9 +32,11 @@ import mindustry.core.UI;
 import mindustry.game.Schematic;
 import pinyinsearchsupport.match.MatchEngine;
 import pinyinsearchsupport.match.PinyinIndex;
+import pinyinsearchsupport.match.PinyinMatchProperties;
 import sun.misc.Unsafe;
 
 import java.lang.reflect.Field;
+import java.util.Random;
 
 public final class PinyinScopeContextTest{
     private static final Field keyboardFocus = field(Scene.class, "keyboardFocus");
@@ -60,18 +62,24 @@ public final class PinyinScopeContextTest{
             Core.app = new MockApplication();
             Core.gl = Core.gl20 = new MockGL20();
             Vars.ui = null;
-            testOtherDialogsDoNotInvalidateFocusedEditor();
-            testAmbiguousPanelsFallBack();
+            Random random = new Random(0x4e454f4eL);
+            for(int trial = 0; trial < 16; trial++){
+                testOtherDialogsDoNotInvalidateFocusedEditor(random.nextInt(6));
+                testAmbiguousPanelsFallBack(2 + random.nextInt(6));
+                testFieldDispatcherReentrancyGuard(3 + random.nextInt(10));
+            }
             testSceneRootIsNeverAScope();
             testLocalGlobalUiScope();
             testGlobalUiGroupsAreNeverScopes();
             testSchematicCandidatesRespectNativeFiltering();
-            testResultSnapshotInvalidatedByNativeCardReplacement();
-            testNumericSchematicQueriesRemainEligibleAfterReopen();
+            for(int trial = 0; trial < 32; trial++){
+                testNativeCardsAndReopening(random);
+                testTemporaryTextRestoration(random);
+            }
+            PinyinMatchProperties.run();
             testMatchEngineBoundariesAndFuzzy();
             testPinyinIndexBoundedCacheAndSurrogates();
             testSearchTextExtractorBoundsAndTooltips();
-            testFieldDispatcherReentrancyGuard();
         }finally{
             Core.graphics = originalGraphics;
             Core.app = originalApp;
@@ -82,7 +90,7 @@ public final class PinyinScopeContextTest{
         }
     }
 
-    private static void testOtherDialogsDoNotInvalidateFocusedEditor() throws Exception{
+    private static void testOtherDialogsDoNotInvalidateFocusedEditor(int extraDialogs) throws Exception{
         Fixture fixture = new Fixture();
         Dialog behind = fixture.dialog();
         Dialog editor = fixture.dialog();
@@ -98,6 +106,7 @@ public final class PinyinScopeContextTest{
         fixture.scene.root.addChild(behind);
         fixture.scene.root.addChild(editor);
         fixture.scene.root.addChild(above);
+        for(int i = 0; i < extraDialogs; i++) fixture.scene.root.addChild(fixture.dialog());
         focus(fixture.scene, field);
 
         ScopeTree.Context context = ScopeTree.capture(field);
@@ -122,7 +131,7 @@ public final class PinyinScopeContextTest{
         check(closeContext != null && !closeContext.isActive(field), "closing the Dialog left its context active");
     }
 
-    private static void testAmbiguousPanelsFallBack() throws Exception{
+    private static void testAmbiguousPanelsFallBack(int paneCount) throws Exception{
         Fixture fixture = new Fixture();
         Dialog editor = fixture.dialog();
         TextField field = fixture.field();
@@ -130,8 +139,9 @@ public final class PinyinScopeContextTest{
         fieldParent.add(field);
 
         Table resultBranch = new Table();
-        resultBranch.add(new ScrollPane(resultsTable(), new ScrollPaneStyle()));
-        resultBranch.add(new ScrollPane(resultsTable(), new ScrollPaneStyle()));
+        for(int i = 0; i < paneCount; i++){
+            resultBranch.add(new ScrollPane(resultsTable(), new ScrollPaneStyle()));
+        }
         editor.cont.add(fieldParent);
         editor.cont.add(resultBranch);
         fixture.scene.root.addChild(editor);
@@ -231,32 +241,74 @@ public final class PinyinScopeContextTest{
             "the retained schematic did not match its pinyin query");
     }
 
-    private static void testResultSnapshotInvalidatedByNativeCardReplacement(){
+    private static void testNativeCardsAndReopening(Random random) throws Exception{
+        Fixture fixture = new Fixture();
+        Dialog dialog = fixture.dialog();
+        TextField field = fixture.field();
         Table results = new Table();
-        Element originalCard = new Element();
-        results.add(originalCard);
+        dialog.cont.add(field).row();
+        dialog.cont.add(new ScrollPane(results, new ScrollPaneStyle()));
+        fixture.scene.root.addChild(dialog);
+        focus(fixture.scene, field);
 
-        Seq<Element> snapshot = new Seq<Element>();
-        snapshot.add(originalCard);
-        check(FieldDispatcher.ResultSnapshot.sameActors(results, snapshot),
-            "an unchanged native result table did not match its snapshot");
+        Seq<Schematic> shown = new Seq<>();
+        for(int n = 1 + random.nextInt(16); n > 0; n--){
+            Schematic schematic = schematic("同名蓝图");
+            if(n == 1 || random.nextBoolean()){
+                shown.add(schematic);
+                results.add(new SchematicImage(schematic));
+            }
+        }
+        Seq<Schematic> candidates = SchematicsAdapter.visibleCandidates(results);
+        check(candidates.size == shown.size, "native candidate count");
+        for(int i = 0; i < shown.size; i++){
+            check(candidates.get(i) == shown.get(i), "native candidate order at " + i);
+        }
 
-        results.clearChildren();
-        Element replacementCard = new Element();
-        results.add(replacementCard);
-        check(!FieldDispatcher.ResultSnapshot.sameActors(results, snapshot),
-            "native card replacement did not invalidate the result snapshot");
+        ScopeTree.Context context = ScopeTree.capture(field);
+        ScopeTree scope = ScopeTree.locate(field, context);
+        check(scope != null, "snapshot fixture scope");
+        FieldDispatcher.ResultSnapshot snapshot = new FieldDispatcher.ResultSnapshot(context, scope);
+        check(snapshot.matches(context, scope), "unchanged native cards invalidated");
+        int changed = random.nextInt(shown.size);
+        var cell = (arc.scene.ui.layout.Cell<?>)results.getCells().get(changed);
+        cell.setElement(new SchematicImage(shown.get(changed)));
+        check(!snapshot.matches(context, scope), "replacement at " + changed + " missed");
+
+        String digits = "0".repeat(random.nextInt(4)) + random.nextInt(10000);
+        for(int open = 0; open < 2; open++){
+            dialog.remove();
+            check(!context.isActive(field), "closed dialog left scope active");
+            fixture.scene.root.addChild(dialog);
+            focus(fixture.scene, field);
+            context = ScopeTree.capture(field);
+            check(context != null && context.isActive(field), "inactive on reopen " + open);
+            check(FieldDispatcher.shouldDispatchSearch(digits, true), "numeric schematic " + digits);
+            check(!FieldDispatcher.shouldDispatchSearch("", true), "empty schematic");
+            check(!FieldDispatcher.shouldDispatchSearch(digits, false), "non-schematic " + digits);
+        }
     }
 
-    private static void testNumericSchematicQueriesRemainEligibleAfterReopen(){
-        for(int open = 0; open < 2; open++){
-            check(FieldDispatcher.shouldDispatchSearch("123", true),
-                "numeric schematic query was rejected on dialog open " + (open + 1));
-            check(!FieldDispatcher.shouldDispatchSearch("", true),
-                "empty schematic query bypassed native rebuild on dialog open " + (open + 1));
+    private static void testTemporaryTextRestoration(Random random){
+        TextField field = new Fixture().field();
+        String text = "query-" + random.nextInt();
+        int start = random.nextInt(text.length());
+        int end = start + 1 + random.nextInt(text.length() - start);
+        field.setText(text);
+        field.setSelection(start, end);
+        boolean fail = random.nextBoolean();
+        RuntimeException sentinel = new RuntimeException();
+        try{
+            boolean swapped = FieldTextProxy.withSwappedText(field, "", () -> {
+                check(field.getText().isEmpty(), "temporary text not installed");
+                if(fail) throw sentinel;
+            });
+            check(swapped && !fail, "unexpected proxy return");
+        }catch(RuntimeException e){
+            if(e != sentinel) throw e;
         }
-        check(!FieldDispatcher.shouldDispatchSearch("123", false),
-            "numeric query was incorrectly routed through pinyin filtering outside schematics");
+        check(field.getText().equals(text) && field.getCursorPosition() == end
+            && field.getSelection().equals(text.substring(start, end)), "proxy restoration for " + text);
     }
 
     private static void testMatchEngineBoundariesAndFuzzy(){
@@ -301,14 +353,6 @@ public final class PinyinScopeContextTest{
         for(int i = 0; i < 2000; i++) huge.append('水');
         PinyinIndex.Profile p = PinyinIndex.of(huge.toString());
         check(p.tokens.length <= 512, "ultra-long input was not capped in PinyinIndex");
-
-        // Ensure cache remains strictly bounded under heavy churn.
-        for(int i = 0; i < 2500; i++){
-            PinyinIndex.of("条目" + i);
-        }
-        // Cache size check via package-private test hook would live in match package;
-        // here verify repeated lookup remains consistent and functional.
-        check(MatchEngine.accepts("条目2499", "tiaomu2499", null), "lookup after cache churn failed");
     }
 
     private static void testSearchTextExtractorBoundsAndTooltips(){
@@ -324,7 +368,22 @@ public final class PinyinScopeContextTest{
         }
         current.add(fixture.label("深层节点"));
         // Deep nesting beyond MAX_DEPTH must not stack overflow.
-        SearchTextExtractor.extract(root);
+        check(SearchTextExtractor.extract(root) == null, "extraction exceeded depth limit");
+
+        for(int n = 508; n <= 514; n++){
+            String text = "a".repeat(n) + "💧";
+            String expected = n <= 510 ? text : "a".repeat(Math.min(n, 512));
+            check(expected.equals(SearchTextExtractor.extract(fixture.label(text))), "split surrogate at " + n);
+        }
+
+        // A full last code point must fit after the separator as well.
+        for(int n = 508; n <= 512; n++){
+            Table pair = new Table();
+            pair.add(fixture.label("a".repeat(n)));
+            pair.add(fixture.label("💧"));
+            String expected = "a".repeat(n) + (n <= 509 ? " 💧" : "");
+            check(expected.equals(SearchTextExtractor.extract(pair)), "split second label at " + n);
+        }
 
         Table buttonLike = new Table();
         buttonLike.add(fixture.label("铜墙"));
@@ -335,7 +394,7 @@ public final class PinyinScopeContextTest{
             "SearchTextExtractor missed label or tooltip text");
     }
 
-    private static void testFieldDispatcherReentrancyGuard() throws Exception{
+    private static void testFieldDispatcherReentrancyGuard(int maxCalls) throws Exception{
         Fixture fixture = new Fixture();
         Dialog dialog = fixture.dialog();
         TextField field = fixture.field();
@@ -357,8 +416,8 @@ public final class PinyinScopeContextTest{
             public void changed(ChangeEvent event, Element actor){
                 vanillaCalls[0]++;
                 // Simulate a vanilla listener reentrantly firing a text mutation / change event.
-                if(vanillaCalls[0] < 5){
-                    field.setText(field.getText());
+                if(vanillaCalls[0] < maxCalls){
+                    field.fire(new ChangeEvent());
                 }
             }
         });

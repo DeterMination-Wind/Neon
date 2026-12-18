@@ -23,8 +23,17 @@ public final class MatchEngine{
         // 1. Raw text lower-case contains (handles CJK, numbers, and ASCII directly).
         if(p.lower.contains(qn)) return true;
 
-        // Query contains CJK: pinyin channels are not applicable.
-        if(hasCjk(qn)) return false;
+        // All pinyin paths consume letters from the readings. Fuzzy matching may
+        // additionally consume an inserted h or g. Reject impossible queries before
+        // allocating the walk memo table, even when a long prefix could match.
+        int letters = p.readingLetters;
+        if(safeOpts.fuzzy) letters |= PinyinIndex.letterBit('h') | PinyinIndex.letterBit('g');
+        for(int i = 0; i < qn.length(); ){
+            int cp = qn.codePointAt(i);
+            if(PinyinIndex.isCjk(cp)) return false;
+            if(cp < 128 && (PinyinIndex.letterBit((char)cp) & ~letters) != 0) return false;
+            i += Character.charCount(cp);
+        }
 
         // 2. Full pinyin contains.
         if(p.pinyinFull.contains(qn)) return true;
@@ -33,11 +42,8 @@ public final class MatchEngine{
         if(safeOpts.initials && qn.length() >= 2 && qn.length() <= 8 && p.initials.contains(qn)) return true;
 
         // 4. Heteronym / fuzzy / mixed initial-full walk match with polynomial memoization.
-        if(safeOpts.heteronym || safeOpts.fuzzy || safeOpts.initials){
-            if(walkMatch(p.tokens, qn, safeOpts)) return true;
-        }
-
-        return false;
+        return (safeOpts.heteronym || safeOpts.fuzzy || safeOpts.initials)
+            && walkMatch(p.tokens, qn, safeOpts);
     }
 
     private static String normalizeQuery(String query){
@@ -57,17 +63,6 @@ public final class MatchEngine{
             }
         }
         return qb.toString();
-    }
-
-    private static boolean hasCjk(String s){
-        int len = s.length();
-        int i = 0;
-        while(i < len){
-            int cp = s.codePointAt(i);
-            if(PinyinIndex.isCjk(cp)) return true;
-            i += Character.charCount(cp);
-        }
-        return false;
     }
 
     private static boolean walkMatch(String[][] tokens, String query, MatchOptions opts){
@@ -110,28 +105,11 @@ public final class MatchEngine{
             String reading = cands[c];
             if(reading == null || reading.isEmpty()) continue;
 
-            // Match full reading or prefix of reading (returns packed query-eaten + full-match bit).
-            int match = consumeExpanded(q, qi, reading, opts.fuzzy);
-            if(match > 0){
-                int queryEaten = match >>> 1;
-                boolean fullReading = (match & 1) != 0;
-                if(qi + queryEaten >= qLen) return true;
-                if(fullReading){
-                    if(tryFrom(tokens, tokenLimit, ti + 1, q, qi + queryEaten, opts, failed, steps)){
-                        return true;
-                    }
-                }
-            }
+            int next = consumeExpanded(q, qi, reading, opts.fuzzy);
+            if(next > qi && tryFrom(tokens, tokenLimit, ti + 1, q, next, opts, failed, steps)) return true;
 
-            // Optional single-initial step when initials matching is enabled.
-            if(opts.initials){
-                char init = reading.charAt(0);
-                if(q.charAt(qi) == init){
-                    if(qi + 1 >= qLen) return true;
-                    if(tryFrom(tokens, tokenLimit, ti + 1, q, qi + 1, opts, failed, steps)){
-                        return true;
-                    }
-                }
+            if(opts.initials && q.charAt(qi) == reading.charAt(0)){
+                if(tryFrom(tokens, tokenLimit, ti + 1, q, qi + 1, opts, failed, steps)) return true;
             }
         }
 
@@ -141,7 +119,8 @@ public final class MatchEngine{
 
     /**
      * Matches `reading` against `q` starting at `qi`.
-     * Returns 0 if no match. Otherwise returns `(queryCharsConsumed << 1) | (fullReadingMatched ? 1 : 0)`.
+     * Returns the next query offset, or -1 on mismatch. Every success either
+     * consumes a full reading or reaches the end of the query (prefix match).
      * Fuzzy rules:
      * - z/c/s <-> zh/ch/sh at syllable initial
      * - trailing 'g' after 'n' (ang/eng/ing/iang/uang) may be omitted in query or added in query
@@ -177,12 +156,7 @@ public final class MatchEngine{
                     break;
                 }
             }
-            return 0;
-        }
-
-        // Fuzzy: query ran out right before reading's trailing 'g' after 'n' (e.g. fan -> fang)
-        if(fuzzy && rp == rLen - 1 && rp > 0 && reading.charAt(rp) == 'g' && reading.charAt(rp - 1) == 'n'){
-            rp++;
+            return -1;
         }
 
         // Fuzzy: reading ended with 'n' (an/en/in) and query typed extra 'g' (e.g. fang -> fan)
@@ -190,11 +164,7 @@ public final class MatchEngine{
             qp++;
         }
 
-        int queryConsumed = qp - qi;
-        if(queryConsumed <= 0) return 0;
-
-        boolean fullReading = rp >= rLen;
-        return (queryConsumed << 1) | (fullReading ? 1 : 0);
+        return qp;
     }
 
     private static boolean isFlatRetroflex(char c){

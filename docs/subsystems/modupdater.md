@@ -28,6 +28,8 @@
 2. 预发行数字版本码（`B*` 编码）。
 3. 历史 `vX.Y.Z` 字符串（旧 BEK-Tools 时代遗留格式）。
 
+只有仓库名匹配 `DeterMination-Wind/Neon`（忽略大小写）时，更新中心才按 `tools/neon_version.py` 的编码比较发布标签、历史三段版本和纯数字版本码。在该仓库中，超出 long 范围或格式不受支持的版本排在有效版本之后。其他仓库继续按数字段比较。
+
 换算与比较逻辑集中在 `modupdater.features.VersionUtil`，并由挂接在 `gradlew test` 上的回归任务 `versionUtilTest` 保护。**任何涉及版本解析的改动都必须保证 `versionUtilTest` 全绿**，版本码规则详见 [版本与发布](../release.md)。
 
 ## 聚合环境约束

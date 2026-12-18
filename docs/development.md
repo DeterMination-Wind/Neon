@@ -27,7 +27,7 @@
 # 仅编译检查
 .\gradlew.bat compileJava
 
-# 运行全部测试（含三个已接入的回归任务）
+# 运行全部测试（含属性测试和仓库规则检查）
 .\gradlew.bat test
 
 # 单独运行指定回归任务
@@ -81,6 +81,8 @@
 - `workspace=` 表示当前本地工作区版本，也是下次同步实际拷入的内容；`upstream=` 仅在启用 `trackUpstream` 时作参考。
 - `changed-since-lock` 表示本地子模组在上次并入后又有新改动；`dirty-workspace` 表示存在未提交变更。两种状态下均不应直接发版。
 - 同步、注入与 bundle 合并的代理操作规范详见 [tools/AGENTS.md](../tools/AGENTS.md)。
+
+八个独立更新入口使用 `bektools.update` 的共享实现。同步工具通过 `preserveJavaFiles` 保留各模块的 `GithubUpdateCheck.java` 适配器。上游修改更新协议或设置键时，需对照合并到共享实现或适配器，并运行 `standaloneUpdateCheckTest`。
 
 ## 代码风格
 

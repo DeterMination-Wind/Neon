@@ -1,23 +1,27 @@
 # 测试指南
 
-Neon 的自动化测试规模精简，采用 `main()` 断言式的 `JavaExec` 回归任务，全部挂接在 `check` / `test` 链路上。任何构建接线改动均不得将回归任务从 `test` 的 `dependsOn` 中移除。
+Neon 使用独立的 JavaExec 进程执行断言式测试。运行 `test` 或 `check` 时，Gradle 会执行下列九个任务及 `repoRulesCheck`。属性测试固定随机种子，失败时请保留报错输入和堆栈。
 
 ## 自动化回归任务
 
-`build.gradle` 中共注册了三个回归任务，均依赖 `testClasses`：
-
-| 任务 | 主类 | 覆盖内容 |
-| --- | --- | --- |
-| `dataImagePackerCompatTest` | `bektools.DataImagePackerCompatTest` | `DataImagePacker` 兼容性回归 |
-| `pinyinScopeContextTest` | `pinyinsearchsupport.ui.PinyinScopeContextTest` | 拼音搜索场景作用域、索引缓存/代理对、模糊匹配、文本代理与 `FieldDispatcher` 重入防护回归 |
-| `versionUtilTest` | `modupdater.features.VersionUtilTest` | 发布标签与版本码换算（含历史格式） |
+| 任务 | 验证范围 |
+| --- | --- |
+| `dataImagePackerCompatTest` | 构造共享纹理、同名替换和缺失映射，检查所有权转移、卸载幂等、事件和跨类加载器安装。 |
+| `pinyinScopeContextTest` | 覆盖搜索场景、文本代理、重入、索引上限、代理对截断，以及全拼、首字母和模糊读音组合。 |
+| `versionUtilTest` | 检查通用版本排序、Neon 数字版本码与发布标签等价、草稿过滤和稳定版优先。 |
+| `androidHostInterfaceDefaultMethodTest` | 扫描编译产物，检查具体类实现的宿主接口默认方法。 |
+| `neonArchitectureRulesTest` | 检查依赖边界、兼容桥、模块隔离、测试接线和 D8 类路径。 |
+| `blockEditorPropertyTest` | 检查连字符变量补全、动态输入框重建、触摸捕获、窄屏排版、缩放及回车事件。 |
+| `compilerPropertyTest` | 覆盖嵌套与未完成参数、固定槽位读写、选板分栏、高亮还原、存储跨度和临时变量。 |
+| `reconnectSearchTest` | 在 3×2 网格穷举所有非空有序起点子集和非空目标集合，另测 2,000 个含重复点的随机输入，与原先的整图 FIFO 搜索对照两个端点。 |
+| `standaloneUpdateCheckTest` | 离线检查八个独立入口的设置、记时点、并发检查和版本比较。 |
 
 ```powershell
 .\gradlew.bat test              # 运行全部回归任务
 .\gradlew.bat versionUtilTest   # 单独运行指定任务
 ```
 
-改动对应子系统时须先运行相关回归任务；发版前三个任务必须全部通过。
+改动对应子系统时须先运行相关回归任务；发版前必须执行完整测试。
 
 ## 新增测试原则
 
@@ -40,7 +44,10 @@ Neon 的自动化测试规模精简，采用 `main()` 断言式的 `JavaExec` �
 5. **模组更新中心**：检查列表能够正确区分「可更新」「已最新」「黑名单」「无仓库」四种状态。
 6. **Overlay 窗口尺寸**（验证重启不塌陷）：仅拖动位置、不拖动缩放手柄，重启客户端后窗口仍能按内容自适应尺寸（依次点验 `custommarker` 聊天坐标、`tripwire` 绘制/删除、`pgmm` 电力表、`spdb`、`stealthpath`）；拖动过缩放手柄的 `resizable` 窗口重启后应沿用已保存尺寸；隐藏窗口进入游戏后再启用时能立刻按内容定尺寸；BLS 标记节点列表在内容变窄时能够正常收缩。
 
-## 已知环境缺口
+## 验证边界
 
-- JitPack 回退路径下的测试类路径仅包含 `tools/deps/` 中的 `arc-core` 与 `arcnet`，缺少 `arc-g3d`（`arc.math.geom.Mat3D`）；因此 `dataImagePackerCompatTest` 在初始化 `DataManager` 时可能触发 `NoClassDefFoundError`。使用本地工作区 JAR 构建不会遇到此问题。
-- CI 的 release 流水线只执行 `clean deploy`，不执行 `test`，上述缺口不会在 CI 中暴露；发版前在本地运行 `test` 是唯一保障。
+`build.gradle` 为 JavaExec 测试补入 `tools/deps/g3d.jar`，使 `DataManager` 能在没有完整桌面客户端的环境中初始化。编辑器测试使用 Arc 模拟环境，联网安装、实际绘制、Android 输入法和 MindustryX 仍须按上方清单手测。
+
+电网重连搜索假定所有格子均可通行、四向移动成本相等，起点按建筑枚举顺序入队。最短路必在两端的包围盒内。等距时先比较起点顺序，再按右、左、上、下的方向序列比较最短路。若未来加入障碍物或权重，必须重新评估直接比较曼哈顿距离的分支。
+
+拼音索引的字母集合仅用于排除不可能的匹配。已缓存的读音数组应只读。模糊匹配保留原先的贪心规则，输入 `tongong` 搜索“铜工”时，第一个音节会吃掉第二个音节开头的 g，因此无法匹配。

@@ -24,22 +24,14 @@ public final class ScopeTree{
     private static final int MAX_TRAVERSAL_NODES = 2048;
     private static final int MAX_SECTION_DEPTH = 8;
 
-    private final TextField field;
-    private final Context context;
-    private final Seq<SubScope> scopes;
+    private final SubScope primary;
 
-    private ScopeTree(TextField field, Context context, Seq<SubScope> scopes){
-        this.field = field;
-        this.context = context;
-        this.scopes = scopes;
+    private ScopeTree(SubScope primary){
+        this.primary = primary;
     }
 
     public boolean isValid(){
-        if(context == null || !context.isActive(field) || scopes == null || scopes.isEmpty()) return false;
-        for(int i = 0; i < scopes.size; i++){
-            if(!scopes.get(i).isValid()) return false;
-        }
-        return true;
+        return primary.isValid();
     }
 
     static ScopeTree locate(TextField field, Context context){
@@ -65,16 +57,11 @@ public final class ScopeTree{
 
         if(best == null || ambiguous) return null;
 
-        Seq<SubScope> scopes = new Seq<SubScope>();
-        scopes.add(new SubScope(field, context, best.pane, best.table, detectMode(best.table)));
-        return new ScopeTree(field, context, scopes);
+        return new ScopeTree(new SubScope(field, context, best.pane, best.table, detectMode(best.table)));
     }
 
     public void postFilter(String query, MatchEngine.MatchOptions opts){
-        if(query == null || query.isEmpty() || scopes == null) return;
-        for(int i = 0; i < scopes.size; i++){
-            scopes.get(i).filter(query, opts);
-        }
+        if(query != null && !query.isEmpty()) primary.filter(query, opts);
     }
 
     // ---- helpers ----
@@ -109,11 +96,11 @@ public final class ScopeTree{
     }
 
     ScrollPane primaryPane(){
-        return scopes == null || scopes.isEmpty() ? null : scopes.first().pane;
+        return primary.pane;
     }
 
     Table primaryTable(){
-        return scopes == null || scopes.isEmpty() ? null : scopes.first().table;
+        return primary.table;
     }
 
     private static boolean hasQualifyingScrollPane(TextField field, Context context){
@@ -221,9 +208,20 @@ public final class ScopeTree{
         // with their original row breaks and leave gaps after filtering.
         if(buttonCount > 0 && buttonCount * 2 >= Math.max(1, actorCount)) return LayoutMode.GRID;
         if(hasMultiCellRow) return LayoutMode.GRID;
-        if(tableCount > 0 && !hasMultiCellRow) return LayoutMode.SECTIONED;
-        if(tableCount > actorCount / 2) return LayoutMode.SECTIONED;
-        return LayoutMode.LIST;
+        return tableCount > 0 ? LayoutMode.SECTIONED : LayoutMode.LIST;
+    }
+
+    static int detectColumns(boolean[] endRows){
+        int max = 1;
+        int current = 0;
+        for(boolean end : endRows){
+            current++;
+            if(end){
+                max = Math.max(max, current);
+                current = 0;
+            }
+        }
+        return Math.max(max, current);
     }
 
     // ---- Context ----
@@ -424,32 +422,20 @@ public final class ScopeTree{
                 endRows[i] = c.isEndRow();
             }
 
-            if(layout == LayoutMode.SECTIONED){
-                target.clearChildren();
-                try{
+            // Evaluate flat layouts before detaching actors. Section filters rebuild recursively.
+            boolean[] matched = layout == LayoutMode.SECTIONED ? null : evaluateMatches(actors, n, query, opts);
+            target.clearChildren();
+            try{
+                if(layout == LayoutMode.SECTIONED){
                     return filterSectioned(target, actors, snaps, endRows, n, query, opts, depth);
-                }catch(Throwable t){
-                    restoreOriginal(target, actors, snaps, endRows, n);
-                    throw t;
                 }
-            }else if(layout == LayoutMode.GRID){
-                boolean[] matched = evaluateMatches(actors, n, query, opts);
-                target.clearChildren();
-                try{
+                if(layout == LayoutMode.GRID){
                     return rebuildGrid(target, actors, snaps, endRows, matched, n);
-                }catch(Throwable t){
-                    restoreOriginal(target, actors, snaps, endRows, n);
-                    throw t;
                 }
-            }else{
-                boolean[] matched = evaluateMatches(actors, n, query, opts);
-                target.clearChildren();
-                try{
-                    return rebuildList(target, actors, snaps, endRows, matched, n);
-                }catch(Throwable t){
-                    restoreOriginal(target, actors, snaps, endRows, n);
-                    throw t;
-                }
+                return rebuildList(target, actors, snaps, endRows, matched, n);
+            }catch(Throwable t){
+                restoreOriginal(target, actors, snaps, endRows, n);
+                throw t;
             }
         }
 
@@ -476,7 +462,7 @@ public final class ScopeTree{
 
         private int rebuildGrid(Table target, Element[] actors, CellSnapshot[] snaps, boolean[] endRows,
                                 boolean[] matched, int n){
-            int cols = detectColumns(endRows, n);
+            int cols = detectColumns(endRows);
 
             int matches = 0;
             int col = 0;
@@ -570,20 +556,6 @@ public final class ScopeTree{
             }catch(Throwable ignored){
                 return false;
             }
-        }
-
-        private int detectColumns(boolean[] endRows, int n){
-            int cols = 1;
-            int current = 0;
-            for(int i = 0; i < n; i++){
-                current++;
-                if(endRows[i]){
-                    if(current > cols) cols = current;
-                    current = 0;
-                }
-            }
-            if(current > cols) cols = current;
-            return Math.max(1, cols);
         }
 
         private boolean isControlTable(Table section){

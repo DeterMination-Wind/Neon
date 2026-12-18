@@ -174,7 +174,7 @@ public final class SchematicsAdapter{
             }
         }
 
-        int columns = detectColumns(endRows, available);
+        int columns = ScopeTree.detectColumns(endRows);
         table.clearChildren();
 
         Schematic first = null;
@@ -234,20 +234,6 @@ public final class SchematicsAdapter{
             }
             table.invalidateHierarchy();
         }catch(Throwable ignored){}
-    }
-
-    private static int detectColumns(boolean[] endRows, int n){
-        int cols = 1;
-        int current = 0;
-        for(int i = 0; i < n; i++){
-            current++;
-            if(endRows[i]){
-                if(current > cols) cols = current;
-                current = 0;
-            }
-        }
-        if(current > cols) cols = current;
-        return Math.max(1, cols);
     }
 
     private static void recordRuntimeFailure(String op, Throwable t){

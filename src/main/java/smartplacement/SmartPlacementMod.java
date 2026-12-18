@@ -39,6 +39,8 @@ public final class SmartPlacementMod extends Mod{
 
     /** 传送带类 × 传送带类交叉改放空选反向分类器的开关。 */
     static final String settingCrossConveyorConveyor = "smartplacement-cross-cc";
+    /** 塑钢传送带类 × 塑钢传送带类交叉改放空选反向分类器的开关（默认关闭）。 */
+    static final String settingCrossStackStack = "smartplacement-cross-ss";
     /** 传送带类 × 管道类交叉。 */
     static final String settingCrossConveyorDuct = "smartplacement-cross-cd";
     /** 管道类 × 传送带类交叉。 */
@@ -87,6 +89,7 @@ public final class SmartPlacementMod extends Mod{
      */
     public void bekBuildSettings(SettingsMenuDialog.SettingsTable table){
         table.checkPref(settingCrossConveyorConveyor, true);
+        table.checkPref(settingCrossStackStack, false);
         table.checkPref(settingCrossConveyorDuct, true);
         table.checkPref(settingCrossDuctConveyor, true);
         table.checkPref(settingCrossDuctDuct, true);
@@ -182,7 +185,8 @@ public final class SmartPlacementMod extends Mod{
             settingEnabled(settingCrossConveyorConveyor, true),
             settingEnabled(settingCrossConveyorDuct, true),
             settingEnabled(settingCrossDuctConveyor, true),
-            settingEnabled(settingCrossDuctDuct, true)
+            settingEnabled(settingCrossDuctDuct, true),
+            settingEnabled(settingCrossStackStack, false)
         );
     }
 
@@ -555,7 +559,11 @@ public final class SmartPlacementMod extends Mod{
         LineKind sourceKind = kindOf(source);
         LineKind existingKind = kindOf(existing);
         if(sourceKind == null || existingKind == null) return fallback;
-        if(options == null || !options.allows(sourceKind, existingKind)) return fallback;
+        if(options == null) return fallback;
+        if(source instanceof StackConveyor && existing instanceof StackConveyor){
+            return options.stackStack ? Blocks.invertedSorter : fallback;
+        }
+        if(!options.allows(sourceKind, existingKind)) return fallback;
 
         return Blocks.invertedSorter;
     }
@@ -572,13 +580,18 @@ public final class SmartPlacementMod extends Mod{
     }
 
     static final class CrossingOptions{
-        final boolean conveyorConveyor, conveyorDuct, ductConveyor, ductDuct;
+        final boolean conveyorConveyor, conveyorDuct, ductConveyor, ductDuct, stackStack;
 
         CrossingOptions(boolean conveyorConveyor, boolean conveyorDuct, boolean ductConveyor, boolean ductDuct){
+            this(conveyorConveyor, conveyorDuct, ductConveyor, ductDuct, false);
+        }
+
+        CrossingOptions(boolean conveyorConveyor, boolean conveyorDuct, boolean ductConveyor, boolean ductDuct, boolean stackStack){
             this.conveyorConveyor = conveyorConveyor;
             this.conveyorDuct = conveyorDuct;
             this.ductConveyor = ductConveyor;
             this.ductDuct = ductDuct;
+            this.stackStack = stackStack;
         }
 
         boolean allows(LineKind source, LineKind existing){

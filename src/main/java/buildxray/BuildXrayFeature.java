@@ -246,6 +246,11 @@ public class BuildXrayFeature{
     }
 
     private static void draw(){
+        if(screenBuffer != null && screenBuffer.isBound()){
+            try{
+                screenBuffer.end();
+            }catch(Throwable ignored){}
+        }
         if(!Core.settings.getBool(keyEnabled, true)){
             // The Neon module switch can flip at any time; drop the fade state so a stale
             // frozen shape cannot reappear when the module is turned back on.
@@ -261,7 +266,8 @@ public class BuildXrayFeature{
         InputHandler input = control.input;
         boolean desktop = input instanceof DesktopInput;
         DesktopInput desktopInput = desktop ? (DesktopInput)input : null;
-        MobileInput mobileInput = desktop ? null : (MobileInput)input;
+        MobileInput mobileInput = input instanceof MobileInput ? (MobileInput)input : null;
+        if(!desktop && mobileInput == null) return;
         int schemX = desktop ? desktopInput.schemX : mobileInput.lineStartX;
         int schemY = desktop ? desktopInput.schemY : mobileInput.lineStartY;
 
@@ -291,7 +297,12 @@ public class BuildXrayFeature{
         // fade takes the configured time (the script ran the same frame-based approximation).
         float fadeInTime = Core.settings.getInt(keyFadeIn, defaultFadeIn) / 1000f;
         float fadeOutTime = Core.settings.getInt(keyFadeOut, defaultFadeOut) / 1000f;
-        fadeProgress = Mathf.approachDelta(fadeProgress, Mathf.num(planning), 1f / 60f / (planning ? fadeInTime : fadeOutTime));
+        float activeFadeTime = planning ? fadeInTime : fadeOutTime;
+        if(activeFadeTime <= 0f){
+            fadeProgress = Mathf.num(planning);
+        }else{
+            fadeProgress = Mathf.approachDelta(fadeProgress, Mathf.num(planning), 1f / 60f / activeFadeTime);
+        }
 
         // Fully faded out: there is nothing to draw, drop the frozen shapes (the original
         // clears them here as well).
@@ -315,7 +326,10 @@ public class BuildXrayFeature{
         if(!ensureShader()) return;
 
         // The capture is full-screen, so the buffer follows the current resolution.
-        screenBuffer.resize(Core.graphics.getWidth(), Core.graphics.getHeight());
+        int gw = Core.graphics.getWidth();
+        int gh = Core.graphics.getHeight();
+        if(gw <= 0 || gh <= 0) return;
+        screenBuffer.resize(gw, gh);
 
         float mouseMaskRadius = Core.settings.getInt(keyMouseRadius, defaultMouseRadius) * tilesize;
 
@@ -372,9 +386,13 @@ public class BuildXrayFeature{
         // Draw.draw() flushes the sprite batch, so the capture below covers exactly what the
         // renderer draws between the two layer markers. Qualified because this class has its
         // own draw() (the Trigger.draw entry point), which would shadow the static import.
-        Draw.draw(zStart, () -> screenBuffer.begin(Color.clear));
+        Draw.draw(zStart, () -> {
+            if(screenBuffer == null || screenBuffer.isBound()) return;
+            screenBuffer.begin(Color.clear);
+        });
 
         Draw.draw(zEnd, () -> {
+            if(screenBuffer == null || !screenBuffer.isBound()) return;
             screenBuffer.end();
             // The last queued draw request can leave a non-normal blend mode behind and the
             // vanilla batch does not restore it; without this reset the blit inherits additive

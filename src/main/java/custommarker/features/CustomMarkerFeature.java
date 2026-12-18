@@ -819,23 +819,28 @@ public class CustomMarkerFeature {
 
     private static void drawLabel(float x, float y, String text, Color color) {
         Font font = Fonts.outline;
+        if (font == null) return;
+        float targetScale = 0.8f / Math.max(0.0001f, Scl.scl(1f));
+        if (!Float.isFinite(targetScale) || targetScale <= 0f) return;
+
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-
         boolean ints = font.usesIntegerPositions();
-        font.setUseIntegerPositions(false);
+        float prevScaleX = font.getData().scaleX;
+        float prevScaleY = font.getData().scaleY;
+        try {
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(targetScale);
 
-        float prevScale = font.getScaleX();
-        font.getData().setScale(0.8f / Math.max(0.0001f, Scl.scl(1f)));
+            layout.setText(font, text);
 
-        layout.setText(font, text);
-
-        font.setColor(color);
-        font.draw(text, x, y + layout.height / 2f, 0f, Align.center, false);
-
-        font.getData().setScale(prevScale);
-        font.setColor(Color.white);
-        font.setUseIntegerPositions(ints);
-        Pools.free(layout);
+            font.setColor(color);
+            font.draw(text, x, y + layout.height / 2f, 0f, Align.center, false);
+        } finally {
+            font.getData().setScale(prevScaleX, prevScaleY);
+            font.setColor(Color.white);
+            font.setUseIntegerPositions(ints);
+            Pools.free(layout);
+        }
     }
 
     private static class MarkerPanel extends Element {

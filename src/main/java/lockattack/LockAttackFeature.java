@@ -262,23 +262,28 @@ public final class LockAttackFeature {
 
         if (name != null && Fonts.outline != null) {
             Font font = Fonts.outline;
-            boolean integerPositions = font.usesIntegerPositions();
-            float oldScaleX = font.getScaleX();
-            float oldScaleY = font.getScaleY();
-            font.setUseIntegerPositions(false);
-            font.getData().setScale(0.28f / Scl.scl(1f));
+            float targetScale = 0.28f / Math.max(0.0001f, Scl.scl(1f));
+            if (Float.isFinite(targetScale) && targetScale > 0f) {
+                boolean integerPositions = font.usesIntegerPositions();
+                float oldScaleX = font.getScaleX();
+                float oldScaleY = font.getScaleY();
+                GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+                try {
+                    font.setUseIntegerPositions(false);
+                    font.getData().setScale(targetScale);
 
-            String text = name + "  " + (int) h.health() + "/" + (int) h.maxHealth();
-            GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-            layout.setText(font, text);
+                    String text = name + "  " + (int) h.health() + "/" + (int) h.maxHealth();
+                    layout.setText(font, text);
 
-            font.setColor(Color.white);
-            font.draw(text, x, barY + barHeight / 2f + layout.height / 2f + 2f, 0, Align.center, false);
-            Pools.free(layout);
-
-            font.getData().setScale(oldScaleX, oldScaleY);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(integerPositions);
+                    font.setColor(Color.white);
+                    font.draw(text, x, barY + barHeight / 2f + layout.height / 2f + 2f, 0, Align.center, false);
+                } finally {
+                    Pools.free(layout);
+                    font.getData().setScale(oldScaleX, oldScaleY);
+                    font.setColor(Color.white);
+                    font.setUseIntegerPositions(integerPositions);
+                }
+            }
         }
 
         Draw.reset();

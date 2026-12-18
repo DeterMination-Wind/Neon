@@ -697,6 +697,7 @@ public final class FieldDispatcher{
             try{
                 ev = Pools.obtain(ChangeListener.ChangeEvent.class, changeEventProv);
                 ev.targetActor = field;
+                ev.listenerActor = field;
                 listener.changed(ev, field);
             }catch(Throwable t){
                 Log.warn("[PinyinSearchSupport] vanilla listener threw: @", t.getMessage());

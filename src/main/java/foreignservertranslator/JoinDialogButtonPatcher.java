@@ -186,14 +186,36 @@ final class JoinDialogButtonPatcher{
         }
     }
 
+    private static final class CardSelectListener extends arc.scene.event.ClickListener{
+        String key;
+
+        CardSelectListener(String key){
+            this.key = key;
+        }
+
+        @Override
+        public void clicked(arc.scene.event.InputEvent event, float x, float y){
+            if(event.listenerActor instanceof Button && !((Button)event.listenerActor).childrenPressed()){
+                TranslatorFeature.selectServer(key);
+            }
+        }
+    }
+
     private static void patchCard(Button card, String key){
         if(!patchedCards.contains(card)){
             patchedCards.add(card);
-            card.clicked(() -> {
-                if(!card.childrenPressed()){
-                    TranslatorFeature.selectServer(key);
+            CardSelectListener existing = null;
+            for(arc.scene.event.EventListener listener : card.getListeners()){
+                if(listener instanceof CardSelectListener){
+                    existing = (CardSelectListener)listener;
+                    break;
                 }
-            });
+            }
+            if(existing != null){
+                existing.key = key;
+            }else{
+                card.addListener(new CardSelectListener(key));
+            }
         }
 
         if(card.getChildren().isEmpty() || !(card.getChildren().first() instanceof Table)) return;

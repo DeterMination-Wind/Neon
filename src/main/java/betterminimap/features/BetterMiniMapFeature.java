@@ -645,30 +645,35 @@ public class BetterMiniMapFeature {
             if (Core.camera == null) return;
 
             if (!clipBegin()) return;
+            try {
+                Rect r = computeViewRect();
+                if (width <= 0f || height <= 0f || r.width <= 0f || r.height <= 0f) return;
 
-            Rect r = computeViewRect();
-            float scaleX = width / r.width;
-            float scaleY = height / r.height;
-            float minimapScale = Math.min(scaleX, scaleY);
-            float invScale = 1f / minimapScale;
+                float scaleX = width / r.width;
+                float scaleY = height / r.height;
+                float minimapScale = Math.min(scaleX, scaleY);
+                if (!Float.isFinite(scaleX) || !Float.isFinite(scaleY) || !Float.isFinite(minimapScale) || minimapScale <= 0f) return;
+                float invScale = 1f / minimapScale;
 
-            if (interval.check(idVisible, visibleRefreshTime)) rebuildVisibleCache(r);
+                if (interval.check(idVisible, visibleRefreshTime)) rebuildVisibleCache(r);
 
-            oldTransform.set(Draw.trans());
+                oldTransform.set(Draw.trans());
 
-            transform.set(oldTransform);
-            transform.translate(x, y);
-            transform.scl(Tmp.v1.set(scaleX, scaleY));
-            transform.translate(-r.x, -r.y);
-            transform.translate(tilesize / 2f, tilesize / 2f);
-            Draw.trans(transform);
-
-            drawMarkers(invScale, minimapScale);
-
-            Draw.trans(oldTransform);
-            Draw.reset();
-
-            clipEnd();
+                transform.set(oldTransform);
+                transform.translate(x, y);
+                transform.scl(Tmp.v1.set(scaleX, scaleY));
+                transform.translate(-r.x, -r.y);
+                transform.translate(tilesize / 2f, tilesize / 2f);
+                Draw.trans(transform);
+                try {
+                    drawMarkers(invScale, minimapScale);
+                } finally {
+                    Draw.trans(oldTransform);
+                    Draw.reset();
+                }
+            } finally {
+                clipEnd();
+            }
         }
     }
 

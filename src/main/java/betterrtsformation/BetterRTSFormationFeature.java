@@ -1051,38 +1051,44 @@ public final class BetterRTSFormationFeature {
         }
 
         Font font = Fonts.outline;
+        if (font == null) return;
+        float baseScale = 0.25f / Math.max(0.0001f, Scl.scl(1f));
+        if (!Float.isFinite(baseScale) || baseScale <= 0f) return;
+
         boolean integerPositions = font.usesIntegerPositions();
         float oldScaleX = font.getScaleX();
         float oldScaleY = font.getScaleY();
-        font.setUseIntegerPositions(false);
-        font.getData().setScale(0.25f / Scl.scl(1f));
+        try {
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(baseScale);
 
-        for (int i = 0; i < badgeClusters.size; i++) {
-            BadgeCluster cluster = badgeClusters.get(i);
-            float scale = clusterScale(cluster.count);
-            float offset = 0f;
+            for (int i = 0; i < badgeClusters.size; i++) {
+                BadgeCluster cluster = badgeClusters.get(i);
+                float scale = clusterScale(cluster.count);
+                float offset = 0f;
 
-            for (int j = 0; j < i; j++) {
-                BadgeCluster previous = badgeClusters.get(j);
-                if (previous.groupIndex == cluster.groupIndex) continue;
+                for (int j = 0; j < i; j++) {
+                    BadgeCluster previous = badgeClusters.get(j);
+                    if (previous.groupIndex == cluster.groupIndex) continue;
 
-                float distance2 = Mathf.dst2(previous.x, previous.y, cluster.x, cluster.y);
-                if (distance2 <= clusterDistance2) {
-                    offset += 9f * clusterScale(previous.count);
+                    float distance2 = Mathf.dst2(previous.x, previous.y, cluster.x, cluster.y);
+                    if (distance2 <= clusterDistance2) {
+                        offset += 9f * clusterScale(previous.count);
+                    }
                 }
+
+                float reach = Math.max(cluster.maxHitSize, clusterWorld) + 10f * scale + offset;
+                if (!drawBounds.overlaps(cluster.minX - reach, cluster.minY - reach,
+                    cluster.maxX - cluster.minX + reach * 2f, cluster.maxY - cluster.minY + reach * 2f)) continue;
+
+                drawBadge(font, cluster.x, cluster.y, cluster.maxHitSize, cluster.groupIndex, offset, scale);
             }
-
-            float reach = Math.max(cluster.maxHitSize, clusterWorld) + 10f * scale + offset;
-            if (!drawBounds.overlaps(cluster.minX - reach, cluster.minY - reach,
-                cluster.maxX - cluster.minX + reach * 2f, cluster.maxY - cluster.minY + reach * 2f)) continue;
-
-            drawBadge(font, cluster.x, cluster.y, cluster.maxHitSize, cluster.groupIndex, offset, scale);
+        } finally {
+            font.getData().setScale(oldScaleX, oldScaleY);
+            font.setColor(Color.white);
+            font.setUseIntegerPositions(integerPositions);
+            Draw.reset();
         }
-
-        font.getData().setScale(oldScaleX, oldScaleY);
-        font.setColor(Color.white);
-        font.setUseIntegerPositions(integerPositions);
-        Draw.reset();
     }
 
     private static void rebuildMembership(IntSeq[] groups, int availableGroups) {
@@ -1108,26 +1114,28 @@ public final class BetterRTSFormationFeature {
         String label = groupIndex == 9 ? "0" : String.valueOf(groupIndex + 1);
         float oldScaleX = font.getScaleX();
         float oldScaleY = font.getScaleY();
-        font.getData().setScale(oldScaleX * scale, oldScaleY * scale);
-
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-        layout.setText(font, label);
+        try {
+            font.getData().setScale(oldScaleX * scale, oldScaleY * scale);
+            layout.setText(font, label);
 
-        float width = Math.max(7f * scale, layout.width + 4f * scale);
-        float height = Math.max(7f * scale, layout.height + 3f * scale);
-        float left = x - hitSize / 2f + offset;
-        float centerX = left + width / 2f;
-        float centerY = y - hitSize / 2f - height / 2f - 1f;
+            float width = Math.max(7f * scale, layout.width + 4f * scale);
+            float height = Math.max(7f * scale, layout.height + 3f * scale);
+            float left = x - hitSize / 2f + offset;
+            float centerX = left + width / 2f;
+            float centerY = y - hitSize / 2f - height / 2f - 1f;
 
-        Draw.color(Color.black);
-        Fill.rect(centerX, centerY, width + 2f, height + 2f);
-        Draw.color(groupColors[groupIndex]);
-        Fill.rect(centerX, centerY, width, height);
+            Draw.color(Color.black);
+            Fill.rect(centerX, centerY, width + 2f, height + 2f);
+            Draw.color(groupColors[groupIndex]);
+            Fill.rect(centerX, centerY, width, height);
 
-        font.setColor(Color.white);
-        font.draw(label, centerX, centerY + layout.height / 2f, 0, Align.center, false);
-        Pools.free(layout);
-        font.getData().setScale(oldScaleX, oldScaleY);
+            font.setColor(Color.white);
+            font.draw(label, centerX, centerY + layout.height / 2f, 0, Align.center, false);
+        } finally {
+            Pools.free(layout);
+            font.getData().setScale(oldScaleX, oldScaleY);
+        }
     }
 
     private static class TransportedUnit {

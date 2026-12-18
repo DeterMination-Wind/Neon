@@ -397,18 +397,20 @@ final class GithubUpdateCheck{
         Http.get(url)
             .timeout(30000)
             .header("User-Agent", "Mindustry")
-            .error(e -> {
+            .error(e -> Core.app.post(() -> {
                 dialog.hide();
                 if(Vars.ui != null) Vars.ui.showException(e);
-            })
+            }))
             .submit(res -> {
                 long total = res.getContentLength();
                 lengthMb[0] = total > 0 ? (total / 1024f / 1024f) : 0f;
 
                 //Skip download if same size already exists.
                 if(total > 0 && file.exists() && file.length() == total){
-                    dialog.hide();
-                    Core.app.post(() -> installAndRestart(mod, file));
+                    Core.app.post(() -> {
+                        dialog.hide();
+                        installAndRestart(mod, file);
+                    });
                     return;
                 }
 
@@ -427,8 +429,8 @@ final class GithubUpdateCheck{
                     }
                 }catch(Throwable t){
                     try{ file.delete(); }catch(Throwable ignored){}
-                    dialog.hide();
                     Core.app.post(() -> {
+                        dialog.hide();
                         if(Vars.ui != null) Vars.ui.showException(t);
                     });
                     return;
@@ -440,8 +442,10 @@ final class GithubUpdateCheck{
                 }
 
                 progress[0] = 1f;
-                dialog.hide();
-                Core.app.post(() -> installAndRestart(mod, file));
+                Core.app.post(() -> {
+                    dialog.hide();
+                    installAndRestart(mod, file);
+                });
             });
     }
 

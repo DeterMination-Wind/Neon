@@ -2177,51 +2177,57 @@ public class StealthPathMod extends mindustry.mod.Mod{
 
                 Lines.stroke(stroke);
 
-                float prevFontScale = Fonts.outline.getScaleX();
+                float prevFontScaleX = Fonts.outline.getScaleX();
+                float prevFontScaleY = Fonts.outline.getScaleY();
                 float textScale = (Mathf.clamp(Core.settings.getInt(keyDamageTextScale, 60) / 100f) * 0.6f) / Math.max(0.0001f, renderer.getDisplayScale());
-                Fonts.outline.getData().setScale(textScale);
-
-                boolean showDamageText = Core.settings.getBool(keyShowDamageText, true);
-                boolean labelAtEnd = Core.settings.getBool(keyDamageLabelAtEnd, false);
-                float offsetScale = Mathf.clamp(Core.settings.getInt(keyDamageTextOffsetScale, 100) / 100f, 0f, 5f);
-                boolean showEndpoints = Core.settings.getBool(keyShowEndpoints, true);
-                float startDotScale = Mathf.clamp(Core.settings.getInt(keyStartDotScale, 220) / 100f, 0f, 10f);
-                float endDotScale = Mathf.clamp(Core.settings.getInt(keyEndDotScale, 260) / 100f, 0f, 10f);
-
-                for(int p = 0; p < drawPaths.size; p++){
-                    RenderPath path = drawPaths.get(p);
-                    if(path == null || path.points == null || path.points.isEmpty()) continue;
-
-                    Draw.color(path.color, alpha);
-
-                    Seq<Pos> pts = path.points;
-                    for(int i = 0; i < pts.size - 1; i++){
-                        Pos a = pts.get(i);
-                        Pos b = pts.get(i + 1);
-                        if(a == null || b == null) continue;
-                        Lines.line(a.x, a.y, b.x, b.y, false);
+                boolean scaleApplied = Float.isFinite(textScale) && textScale > 0f;
+                try{
+                    if(scaleApplied){
+                        Fonts.outline.getData().setScale(textScale);
                     }
 
-                    Pos start = pts.first();
-                    Pos end = pts.peek();
-                    if(showEndpoints){
-                        if(start != null) Fill.circle(start.x, start.y, stroke * startDotScale);
-                        if(end != null) Fill.circle(end.x, end.y, stroke * endDotScale);
-                    }
+                    boolean showDamageText = Core.settings.getBool(keyShowDamageText, true) && scaleApplied;
+                    boolean labelAtEnd = Core.settings.getBool(keyDamageLabelAtEnd, false);
+                    float offsetScale = Mathf.clamp(Core.settings.getInt(keyDamageTextOffsetScale, 100) / 100f, 0f, 5f);
+                    boolean showEndpoints = Core.settings.getBool(keyShowEndpoints, true);
+                    float startDotScale = Mathf.clamp(Core.settings.getInt(keyStartDotScale, 220) / 100f, 0f, 10f);
+                    float endDotScale = Mathf.clamp(Core.settings.getInt(keyEndDotScale, 260) / 100f, 0f, 10f);
 
-                    if(showDamageText && path.damageText != null){
-                        int labelIndex = labelAtEnd ? (pts.size - 1) : Math.min(pts.size - 1, Math.max(0, pts.size / 2));
-                        Pos labelPos = pts.get(labelIndex);
-                        if(labelPos != null){
-                            float offset = Math.max(stroke * 10f, tilesize * 0.45f) * offsetScale;
-                            Draw.color(path.color, alpha);
-                            Fonts.outline.draw(path.damageText, labelPos.x, labelPos.y + offset, Align.center);
+                    for(int p = 0; p < drawPaths.size; p++){
+                        RenderPath path = drawPaths.get(p);
+                        if(path == null || path.points == null || path.points.isEmpty()) continue;
+
+                        Draw.color(path.color, alpha);
+
+                        Seq<Pos> pts = path.points;
+                        for(int i = 0; i < pts.size - 1; i++){
+                            Pos a = pts.get(i);
+                            Pos b = pts.get(i + 1);
+                            if(a == null || b == null) continue;
+                            Lines.line(a.x, a.y, b.x, b.y, false);
+                        }
+
+                        Pos start = pts.first();
+                        Pos end = pts.peek();
+                        if(showEndpoints){
+                            if(start != null) Fill.circle(start.x, start.y, stroke * startDotScale);
+                            if(end != null) Fill.circle(end.x, end.y, stroke * endDotScale);
+                        }
+
+                        if(showDamageText && path.damageText != null){
+                            int labelIndex = labelAtEnd ? (pts.size - 1) : Math.min(pts.size - 1, Math.max(0, pts.size / 2));
+                            Pos labelPos = pts.get(labelIndex);
+                            if(labelPos != null){
+                                float offset = Math.max(stroke * 10f, tilesize * 0.45f) * offsetScale;
+                                Draw.color(path.color, alpha);
+                                Fonts.outline.draw(path.damageText, labelPos.x, labelPos.y + offset, Align.center);
+                            }
                         }
                     }
+                }finally{
+                    Fonts.outline.getData().setScale(prevFontScaleX, prevFontScaleY);
+                    Draw.reset();
                 }
-
-                Fonts.outline.getData().setScale(prevFontScale);
-                Draw.reset();
             });
         }
 
@@ -2270,36 +2276,40 @@ public class StealthPathMod extends mindustry.mod.Mod{
         final float invRange = 1f / range;
 
         Draw.draw(Layer.overlayUI + 0.02f, () -> {
-            float prevScale = Fonts.outline.getScaleX();
+            float prevScaleX = Fonts.outline.getScaleX();
+            float prevScaleY = Fonts.outline.getScaleY();
             float textScale = (0.18f * debugRiskTextScaleFactor()) / Math.max(0.0001f, renderer.getDisplayScale());
-            Fonts.outline.getData().setScale(textScale);
+            if(!Float.isFinite(textScale) || textScale <= 0f) return;
+            try{
+                Fonts.outline.getData().setScale(textScale);
 
-            for(int y = minY; y <= maxY; y++){
-                for(int x = minX; x <= maxX; x++){
-                    int idx = x + y * map.width;
-                    float risk = Math.max(0f, map.risk[idx]);
-                    float normalized = Mathf.clamp((risk - minRisk) * invRange);
+                for(int y = minY; y <= maxY; y++){
+                    for(int x = minX; x <= maxX; x++){
+                        int idx = x + y * map.width;
+                        float risk = Math.max(0f, map.risk[idx]);
+                        float normalized = Mathf.clamp((risk - minRisk) * invRange);
 
-                    if(normalized <= 0.5f){
-                        debugRiskColor.set(0.2f, 0.95f, 0.25f, 0.95f);
-                        debugRiskColor.lerp(Color.yellow, normalized * 2f);
-                    }else{
-                        debugRiskColor.set(Color.yellow);
+                        if(normalized <= 0.5f){
+                            debugRiskColor.set(0.2f, 0.95f, 0.25f, 0.95f);
+                            debugRiskColor.lerp(Color.yellow, normalized * 2f);
+                        }else{
+                            debugRiskColor.set(Color.yellow);
+                            debugRiskColor.a = 0.95f;
+                            debugRiskColor.lerp(Color.red, (normalized - 0.5f) * 2f);
+                        }
                         debugRiskColor.a = 0.95f;
-                        debugRiskColor.lerp(Color.red, (normalized - 0.5f) * 2f);
+                        Draw.color(debugRiskColor);
+
+                        float wx = tileToWorld(x) + tilesize * 0.5f;
+                        float wy = tileToWorld(y) + tilesize * 0.5f;
+                        int value = Mathf.clamp(Math.round(normalized * 100f), 0, 100);
+                        Fonts.outline.draw(String.valueOf(value), wx, wy + tilesize * 0.12f, Align.center);
                     }
-                    debugRiskColor.a = 0.95f;
-                    Draw.color(debugRiskColor);
-
-                    float wx = tileToWorld(x) + tilesize * 0.5f;
-                    float wy = tileToWorld(y) + tilesize * 0.5f;
-                    int value = Mathf.clamp(Math.round(normalized * 100f), 0, 100);
-                    Fonts.outline.draw(String.valueOf(value), wx, wy + tilesize * 0.12f, Align.center);
                 }
+            }finally{
+                Fonts.outline.getData().setScale(prevScaleX, prevScaleY);
+                Draw.reset();
             }
-
-            Fonts.outline.getData().setScale(prevScale);
-            Draw.reset();
         });
     }
 

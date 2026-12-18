@@ -258,41 +258,46 @@ public class BetterProjectorOverlayFeature {
 
     private static void drawPlacementTextWorld(PlacementPreview p, Color color) {
         Font font = Fonts.outline;
-        GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-        boolean ints = font.usesIntegerPositions();
-        font.setUseIntegerPositions(false);
-
-        float prevScale = font.getScaleX();
+        if (font == null) return;
         float displayScale = renderer == null ? 1f : Math.max(0.0001f, renderer.getDisplayScale());
         float scale = 0.8f * previewTextScale / displayScale;
-        font.getData().setScale(scale);
+        if (!Float.isFinite(scale) || scale <= 0f) return;
 
-        String stateText;
-        if (p.graphCount <= 0) {
-            stateText = Core.bundle.get("bpo.preview.none", "No powered graph in range");
-        } else {
-            String key = p.positive ? "bpo.preview.positive" : "bpo.preview.negative";
-            String sign = Core.bundle.get(key, p.positive ? "Positive after placement" : "Negative after placement");
-            stateText = sign + "  " + (p.balance >= 0f ? "+" : "") + UI.formatAmount((long) p.balance) + "/s";
+        GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+        boolean ints = font.usesIntegerPositions();
+        float prevScaleX = font.getData().scaleX;
+        float prevScaleY = font.getData().scaleY;
+        try {
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(scale);
+
+            String stateText;
+            if (p.graphCount <= 0) {
+                stateText = Core.bundle.get("bpo.preview.none", "No powered graph in range");
+            } else {
+                String key = p.positive ? "bpo.preview.positive" : "bpo.preview.negative";
+                String sign = Core.bundle.get(key, p.positive ? "Positive after placement" : "Negative after placement");
+                stateText = sign + "  " + (p.balance >= 0f ? "+" : "") + UI.formatAmount((long) p.balance) + "/s";
+            }
+
+            layout.setText(font, stateText);
+            float sx = p.worldX;
+            float sy = p.worldY + p.range + Math.max(tilesize * 0.7f, layout.height * 0.7f);
+
+            Draw.z(Layer.overlayUI + 1f);
+            float bgAlpha = Mathf.clamp(0.12f + previewTextAlpha * 0.32f, 0.12f, 0.5f);
+            Draw.color(0f, 0f, 0f, bgAlpha);
+            Fill.rect(sx, sy, layout.width + Scl.scl(12f), layout.height + Scl.scl(8f));
+            Draw.color();
+
+            font.setColor(color.r, color.g, color.b, previewTextAlpha);
+            font.draw(stateText, sx, sy + layout.height / 2f, 0f, Align.center, false);
+        } finally {
+            font.getData().setScale(prevScaleX, prevScaleY);
+            font.setColor(Color.white);
+            font.setUseIntegerPositions(ints);
+            Pools.free(layout);
         }
-
-        layout.setText(font, stateText);
-        float sx = p.worldX;
-        float sy = p.worldY + p.range + Math.max(tilesize * 0.7f, layout.height * 0.7f);
-
-        Draw.z(Layer.overlayUI + 1f);
-        float bgAlpha = Mathf.clamp(0.12f + previewTextAlpha * 0.32f, 0.12f, 0.5f);
-        Draw.color(0f, 0f, 0f, bgAlpha);
-        Fill.rect(sx, sy, layout.width + Scl.scl(12f), layout.height + Scl.scl(8f));
-        Draw.color();
-
-        font.setColor(color.r, color.g, color.b, previewTextAlpha);
-        font.draw(stateText, sx, sy + layout.height / 2f, 0f, Align.center, false);
-
-        font.getData().setScale(prevScale);
-        font.setColor(Color.white);
-        font.setUseIntegerPositions(ints);
-        Pools.free(layout);
     }
 
     private static PlacementPreview computePlacementPreview(int tx, int ty, OverdriveProjector projector) {

@@ -447,20 +447,25 @@ public class WhoUsesThisBuildingMod extends Mod{
     private TextMetrics measureText(String text, float scale){
         if(text == null || text.isEmpty()) return null;
         Font font = Fonts.outline;
+        if(font == null) return null;
+        float actualScale = Math.max(0.5f, Math.min(3f, scale));
+        float targetScale = actualScale / 4f / Math.max(0.0001f, Scl.scl(1f));
+        if(!Float.isFinite(targetScale) || targetScale <= 0f) return null;
+
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
         boolean ints = font.usesIntegerPositions();
-        font.setUseIntegerPositions(false);
-
-        float actualScale = Math.max(0.5f, Math.min(3f, scale));
-        font.getData().setScale(actualScale / 4f / Scl.scl(1f));
-        layout.setText(font, text);
-
-        TextMetrics out = new TextMetrics(layout.width, layout.height);
-
-        font.setUseIntegerPositions(ints);
-        font.getData().setScale(1f);
-        Pools.free(layout);
-        return out;
+        float oldScaleX = font.getData().scaleX;
+        float oldScaleY = font.getData().scaleY;
+        try{
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(targetScale);
+            layout.setText(font, text);
+            return new TextMetrics(layout.width, layout.height);
+        }finally{
+            font.setUseIntegerPositions(ints);
+            font.getData().setScale(oldScaleX, oldScaleY);
+            Pools.free(layout);
+        }
     }
 
     private float drawPlaceTextScaled(String text, float centerX, float lineY, float targetX, float targetY, Color color, boolean drawLine, float scale){
@@ -468,38 +473,45 @@ public class WhoUsesThisBuildingMod extends Mod{
         if(mindustry.Vars.renderer.pixelate) return 0f;
 
         Font font = Fonts.outline;
+        if(font == null) return 0f;
+        float actualScale = Math.max(0.5f, Math.min(3f, scale));
+        float targetScale = actualScale / 4f / Math.max(0.0001f, Scl.scl(1f));
+        if(!Float.isFinite(targetScale) || targetScale <= 0f) return 0f;
+
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
         boolean ints = font.usesIntegerPositions();
-        font.setUseIntegerPositions(false);
+        float oldScaleX = font.getData().scaleX;
+        float oldScaleY = font.getData().scaleY;
+        try{
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(targetScale);
+            layout.setText(font, text);
 
-        float actualScale = Math.max(0.5f, Math.min(3f, scale));
-        font.getData().setScale(actualScale / 4f / Scl.scl(1f));
-        layout.setText(font, text);
+            float width = layout.width;
+            float dx = centerX;
+            float dy = lineY;
 
-        float width = layout.width;
-        float dx = centerX;
-        float dy = lineY;
+            font.setColor(color);
+            font.draw(text, dx, dy + layout.height + 1f, Align.center);
+            dy -= 1f;
 
-        font.setColor(color);
-        font.draw(text, dx, dy + layout.height + 1f, Align.center);
-        dy -= 1f;
+            if(drawLine){
+                float lineWidth = Math.max(1f, 2f * actualScale);
+                Lines.stroke(lineWidth, Color.darkGray);
+                Lines.line(dx - layout.width / 2f - 2f, dy, dx + layout.width / 2f + 1.5f, dy);
+                Lines.stroke(Math.max(1f, actualScale), color);
+                Lines.line(dx - layout.width / 2f - 2f, dy, dx + layout.width / 2f + 1.5f, dy);
+            }
 
-        if(drawLine){
-            float lineWidth = Math.max(1f, 2f * actualScale);
-            Lines.stroke(lineWidth, Color.darkGray);
-            Lines.line(dx - layout.width / 2f - 2f, dy, dx + layout.width / 2f + 1.5f, dy);
-            Lines.stroke(Math.max(1f, actualScale), color);
-            Lines.line(dx - layout.width / 2f - 2f, dy, dx + layout.width / 2f + 1.5f, dy);
+            drawPointerArrow(dx, lineY - 3f, dx - layout.width / 2f - 4f, lineY + layout.height + 4f, targetX, targetY, color, actualScale);
+            return width;
+        }finally{
+            font.setUseIntegerPositions(ints);
+            font.setColor(Color.white);
+            font.getData().setScale(oldScaleX, oldScaleY);
+            Draw.reset();
+            Pools.free(layout);
         }
-
-        drawPointerArrow(dx, lineY - 3f, dx - layout.width / 2f - 4f, lineY + layout.height + 4f, targetX, targetY, color, actualScale);
-
-        font.setUseIntegerPositions(ints);
-        font.setColor(Color.white);
-        font.getData().setScale(1f);
-        Draw.reset();
-        Pools.free(layout);
-        return width;
     }
 
     private void drawPointerArrow(float centerX, float minY, float minX, float maxY, float targetX, float targetY, Color color, float scale){
@@ -554,22 +566,29 @@ public class WhoUsesThisBuildingMod extends Mod{
         if(mindustry.Vars.renderer.pixelate) return;
 
         Font font = Fonts.outline;
+        if(font == null) return;
+        float actualScale = Math.max(0.5f, Math.min(3f, scale));
+        float targetScale = actualScale / 4f / Math.max(0.0001f, Scl.scl(1f));
+        if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
+
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
         boolean ints = font.usesIntegerPositions();
-        font.setUseIntegerPositions(false);
+        float oldScaleX = font.getData().scaleX;
+        float oldScaleY = font.getData().scaleY;
+        try{
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(targetScale);
+            layout.setText(font, text);
 
-        float actualScale = Math.max(0.5f, Math.min(3f, scale));
-        font.getData().setScale(actualScale / 4f / Scl.scl(1f));
-        layout.setText(font, text);
-
-        font.setColor(color);
-        font.draw(text, build.x, build.y + layout.height * 0.5f, Align.center);
-
-        font.setUseIntegerPositions(ints);
-        font.setColor(Color.white);
-        font.getData().setScale(1f);
-        Draw.reset();
-        Pools.free(layout);
+            font.setColor(color);
+            font.draw(text, build.x, build.y + layout.height * 0.5f, Align.center);
+        }finally{
+            font.setUseIntegerPositions(ints);
+            font.setColor(Color.white);
+            font.getData().setScale(oldScaleX, oldScaleY);
+            Draw.reset();
+            Pools.free(layout);
+        }
     }
 
     private void showHotkeyCaptureDialog(String settingName){

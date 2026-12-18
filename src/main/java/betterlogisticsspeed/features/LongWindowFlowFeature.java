@@ -658,19 +658,26 @@ public class LongWindowFlowFeature {
 
     private static void drawMarkerText(String text, float x, float y) {
         Font font = Fonts.outline;
+        if (font == null) return;
+        float targetScale = 0.22f / Math.max(0.0001f, Scl.scl(1f));
+        if (!Float.isFinite(targetScale) || targetScale <= 0f) return;
+
         GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
         boolean ints = font.usesIntegerPositions();
         float oldScaleX = font.getData().scaleX;
         float oldScaleY = font.getData().scaleY;
-        font.setUseIntegerPositions(false);
-        font.getData().setScale(0.22f / Scl.scl(1f));
-        layout.setText(font, text);
-        font.setColor(Color.white);
-        font.draw(text, x, y + layout.height / 2f, Align.center);
-        font.setColor(Color.white);
-        font.getData().setScale(oldScaleX, oldScaleY);
-        font.setUseIntegerPositions(ints);
-        Pools.free(layout);
+        try {
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(targetScale);
+            layout.setText(font, text);
+            font.setColor(Color.white);
+            font.draw(text, x, y + layout.height / 2f, Align.center);
+        } finally {
+            font.setColor(Color.white);
+            font.getData().setScale(oldScaleX, oldScaleY);
+            font.setUseIntegerPositions(ints);
+            Pools.free(layout);
+        }
     }
 
     private static Table findItemFlowTable(Table root) {

@@ -304,19 +304,25 @@ public final class TripwireRenderer {
         Lines.rect(x - size / 2f, y - size / 2f, size, size);
 
         Font font = Fonts.outline;
-        GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-        boolean ints = font.usesIntegerPositions();
-        float oldScaleX = font.getData().scaleX;
-        float oldScaleY = font.getData().scaleY;
-        font.setUseIntegerPositions(false);
-        font.getData().setScale(size / 64f / Scl.scl(1f));
-        layout.setText(font, allUnitsText);
-        font.setColor(Color.white);
-        font.draw(allUnitsText, x, y + layout.height / 2f, Align.center);
-        font.setColor(Color.white);
-        font.getData().setScale(oldScaleX, oldScaleY);
-        font.setUseIntegerPositions(ints);
-        Pools.free(layout);
+        float targetScale = size / 64f / Math.max(0.0001f, Scl.scl(1f));
+        if (font != null && Float.isFinite(targetScale) && targetScale > 0f) {
+            GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+            boolean ints = font.usesIntegerPositions();
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try {
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(targetScale);
+                layout.setText(font, allUnitsText);
+                font.setColor(Color.white);
+                font.draw(allUnitsText, x, y + layout.height / 2f, Align.center);
+            } finally {
+                font.setColor(Color.white);
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
+            }
+        }
         Draw.color();
     }
 
@@ -389,27 +395,33 @@ public final class TripwireRenderer {
             if (renderer == null || renderer.minimap == null || renderer.minimap.getRegion() == null) return;
             if (world == null || state == null || !state.isGame() || world.isGenerating()) return;
             if (!clipBegin()) return;
+            try {
+                Rect r = computeViewRect();
+                if (width <= 0f || height <= 0f || r.width <= 0f || r.height <= 0f) return;
 
-            Rect r = computeViewRect();
-            float scaleX = width / r.width;
-            float scaleY = height / r.height;
-            float invScale = 1f / Math.max(0.0001f, Math.min(scaleX, scaleY));
+                float scaleX = width / r.width;
+                float scaleY = height / r.height;
+                if (!Float.isFinite(scaleX) || !Float.isFinite(scaleY) || scaleX <= 0f || scaleY <= 0f) return;
+                float invScale = 1f / Math.max(0.0001f, Math.min(scaleX, scaleY));
 
-            oldTransform.set(Draw.trans());
-            transform.set(oldTransform);
-            transform.translate(x, y);
-            transform.scl(Tmp.v1.set(scaleX, scaleY));
-            transform.translate(-r.x, -r.y);
-            transform.translate(tilesize / 2f, tilesize / 2f);
-            Draw.trans(transform);
-
-            for (TripwireFence fence : TripwireData.fences) {
-                if (fence.intersects(r)) drawFence(fence, false, invScale);
+                oldTransform.set(Draw.trans());
+                transform.set(oldTransform);
+                transform.translate(x, y);
+                transform.scl(Tmp.v1.set(scaleX, scaleY));
+                transform.translate(-r.x, -r.y);
+                transform.translate(tilesize / 2f, tilesize / 2f);
+                Draw.trans(transform);
+                try {
+                    for (TripwireFence fence : TripwireData.fences) {
+                        if (fence.intersects(r)) drawFence(fence, false, invScale);
+                    }
+                } finally {
+                    Draw.trans(oldTransform);
+                    Draw.reset();
+                }
+            } finally {
+                clipEnd();
             }
-
-            Draw.trans(oldTransform);
-            Draw.reset();
-            clipEnd();
         }
     }
 }

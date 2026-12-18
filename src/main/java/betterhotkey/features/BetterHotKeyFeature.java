@@ -1331,7 +1331,27 @@ public class BetterHotKeyFeature {
             Table inner = (Table) outer.getChildren().first();
 
             if (bhkInfoRow == null) {
-                bhkInfoRow = new Table();
+                bhkInfoRow = new Table() {
+                    @Override
+                    public float getPrefWidth() {
+                        return visible ? super.getPrefWidth() : 0f;
+                    }
+
+                    @Override
+                    public float getMinWidth() {
+                        return visible ? super.getMinWidth() : 0f;
+                    }
+
+                    @Override
+                    public float getPrefHeight() {
+                        return visible ? super.getPrefHeight() : 0f;
+                    }
+
+                    @Override
+                    public float getMinHeight() {
+                        return visible ? super.getMinHeight() : 0f;
+                    }
+                };
                 bhkInfoRow.name = "bhk-info";
                 bhkInfoRow.left();
                 bhkInfoRow.defaults().left();
@@ -1357,8 +1377,8 @@ public class BetterHotKeyFeature {
             Block hover = (Block) fieldMenuHoverBlock.get(pf);
             Block display = hover != null ? hover : control.input.block;
             if (display == null) {
-                // If the info box is showing something else, don't leave stale rows behind.
-                if (bhkInfoRow.hasParent()) bhkInfoRow.remove();
+                // Collapse in place instead of removing/re-adding rows, which leaks dead Cells in Table.
+                hideBhkInfoRow(inner);
                 return;
             }
 
@@ -1382,7 +1402,7 @@ public class BetterHotKeyFeature {
             boolean hasCustom = custom != null && !custom.isEmpty();
             boolean hasVanilla = vanilla != null && !vanilla.isEmpty();
             if (!hasCustom && !hasVanilla && !occupied) {
-                if (bhkInfoRow.hasParent()) bhkInfoRow.remove();
+                hideBhkInfoRow(inner);
                 return;
             }
 
@@ -1399,6 +1419,14 @@ public class BetterHotKeyFeature {
                 if (bhkInfoRow.hasParent()) bhkInfoRow.remove();
                 inner.row();
                 inner.add(bhkInfoRow).growX().left().padTop(2f);
+                bhkInfoRow.visible = true;
+            } else if (!bhkInfoRow.visible) {
+                bhkInfoRow.visible = true;
+                arc.scene.ui.layout.Cell<Table> cell = inner.getCell(bhkInfoRow);
+                if (cell != null) {
+                    cell.padTop(2f);
+                    inner.invalidateHierarchy();
+                }
             }
 
             if (hasCustom) {
@@ -1425,6 +1453,34 @@ public class BetterHotKeyFeature {
                 bhkInfoOccupied.visible = false;
             }
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void hideBhkInfoRow(Table inner) {
+        if (bhkInfoRow == null) return;
+        if (bhkInfoRow.parent == inner) {
+            if (bhkInfoRow.visible) {
+                bhkInfoRow.visible = false;
+                if (bhkInfoCustom != null) {
+                    bhkInfoCustom.setText("");
+                    bhkInfoCustom.visible = false;
+                }
+                if (bhkInfoNumber != null) {
+                    bhkInfoNumber.setText("");
+                    bhkInfoNumber.visible = false;
+                }
+                if (bhkInfoOccupied != null) {
+                    bhkInfoOccupied.setText("");
+                    bhkInfoOccupied.visible = false;
+                }
+                arc.scene.ui.layout.Cell<Table> cell = inner.getCell(bhkInfoRow);
+                if (cell != null) {
+                    cell.padTop(0f);
+                    inner.invalidateHierarchy();
+                }
+            }
+        } else if (bhkInfoRow.hasParent()) {
+            bhkInfoRow.remove();
         }
     }
 

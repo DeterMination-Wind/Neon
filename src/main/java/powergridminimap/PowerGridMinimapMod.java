@@ -848,41 +848,50 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         }
 
         //balance markers on top (world-coordinates transform)
-        float scaleFactor = fullBounds.width / world.unitWidth();
-        float invScale = 1f / scaleFactor;
+        float unitW = world.unitWidth();
+        float unitH = world.unitHeight();
+        if(unitW > 0f && unitH > 0f && Float.isFinite(fullBounds.width) && Float.isFinite(fullBounds.height)
+            && fullBounds.width > 0f && fullBounds.height > 0f){
+            float scaleFactor = fullBounds.width / unitW;
+            float scaleY = fullBounds.height / unitH;
+            if(Float.isFinite(scaleFactor) && Float.isFinite(scaleY) && scaleFactor > 0f && scaleY > 0f){
+                float invScale = 1f / scaleFactor;
 
-        oldTransform.set(Draw.trans());
-        fullTransform.idt();
-        fullTransform.translate(fullBounds.x, fullBounds.y);
-        fullTransform.scl(Tmp.v1.set(scaleFactor, fullBounds.height / world.unitHeight()));
-        fullTransform.translate(tilesize / 2f, tilesize / 2f);
-        Draw.trans(fullTransform);
+                oldTransform.set(Draw.trans());
+                fullTransform.idt();
+                fullTransform.translate(fullBounds.x, fullBounds.y);
+                fullTransform.scl(Tmp.v1.set(scaleFactor, scaleY));
+                fullTransform.translate(tilesize / 2f, tilesize / 2f);
+                Draw.trans(fullTransform);
+                try{
+                    Rect viewRect = Tmp.r2.set(0f, 0f, unitW, unitH);
 
-        Rect viewRect = Tmp.r2.set(0f, 0f, world.unitWidth(), world.unitHeight());
+                    //fill marker rectangles with a light color (world-coordinates transform)
+                    if(drawGridOverlay && !cache.markerRects.isEmpty()){
+                        float alpha = Mathf.clamp(gridAlphaInt / 100f) * 0.12f;
+                        for(int i = 0; i < cache.markerRects.size; i++){
+                            MarkerRectInfo r = cache.markerRects.get(i);
+                            if(r.graph == null) continue;
+                            if(!viewRect.overlaps(r.worldRect)) continue;
+                            Color base = MinimapOverlay.colorForGraph(r.colorKey, Tmp.c1);
+                            Color light = Tmp.c2.set(base).lerp(Color.white, 0.75f);
+                            Draw.color(light.r, light.g, light.b, alpha);
+                            Fill.rect(r.worldRect.x + r.worldRect.width / 2f, r.worldRect.y + r.worldRect.height / 2f, r.worldRect.width, r.worldRect.height);
+                        }
+                        Draw.color();
+                    }
 
-        //fill marker rectangles with a light color (world-coordinates transform)
-        if(drawGridOverlay && !cache.markerRects.isEmpty()){
-            float alpha = Mathf.clamp(gridAlphaInt / 100f) * 0.12f;
-            for(int i = 0; i < cache.markerRects.size; i++){
-                MarkerRectInfo r = cache.markerRects.get(i);
-                if(r.graph == null) continue;
-                if(!viewRect.overlaps(r.worldRect)) continue;
-                Color base = MinimapOverlay.colorForGraph(r.colorKey, Tmp.c1);
-                Color light = Tmp.c2.set(base).lerp(Color.white, 0.75f);
-                Draw.color(light.r, light.g, light.b, alpha);
-                Fill.rect(r.worldRect.x + r.worldRect.width / 2f, r.worldRect.y + r.worldRect.height / 2f, r.worldRect.width, r.worldRect.height);
+                    drawBalanceMarkersOnFullMap(viewRect, invScale);
+
+                    //reconnect marker on top
+                    alert.drawWorldMarker(viewRect, invScale);
+                    rescueAlert.drawWorldMarker(viewRect, invScale, rescueColor);
+                }finally{
+                    Draw.trans(oldTransform);
+                    Draw.reset();
+                }
             }
-            Draw.color();
         }
-
-        drawBalanceMarkersOnFullMap(viewRect, invScale);
-
-        //reconnect marker on top
-        alert.drawWorldMarker(viewRect, invScale);
-        rescueAlert.drawWorldMarker(viewRect, invScale, rescueColor);
-
-        Draw.trans(oldTransform);
-        Draw.reset();
 
         alert.drawScreenText();
         rescueAlert.drawScreenText();
@@ -895,42 +904,48 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         if(markerScale <= 0.001f) return;
 
         Font font = Fonts.outline;
-        GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-
-        boolean ints = font.usesIntegerPositions();
-        font.setUseIntegerPositions(false);
-
+        if(font == null) return;
         float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
-        font.getData().setScale(baseFontScale * invScale * markerScale);
+        float targetScale = baseFontScale * invScale * markerScale;
+        if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
 
-        Color textColor = Tmp.c2.set(markerColor);
+        GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+        boolean ints = font.usesIntegerPositions();
+        float oldScaleX = font.getData().scaleX;
+        float oldScaleY = font.getData().scaleY;
+        try{
+            font.setUseIntegerPositions(false);
+            font.getData().setScale(targetScale);
 
-        for(int i = 0; i < cache.markers.size; i++){
-            MarkerInfo info = cache.markers.get(i);
-            PowerGraph graph = info.graph;
-            if(graph == null) continue;
-            if(!viewRect.contains(info.x, info.y)) continue;
+            Color textColor = Tmp.c2.set(markerColor);
 
-            float balance = graph.getPowerBalance() * 60f;
-            String text = (balance >= 0f ? "+" : "") + UI.formatAmount((long)balance);
+            for(int i = 0; i < cache.markers.size; i++){
+                MarkerInfo info = cache.markers.get(i);
+                PowerGraph graph = info.graph;
+                if(graph == null) continue;
+                if(!viewRect.contains(info.x, info.y)) continue;
 
-            layout.setText(font, text);
+                float balance = graph.getPowerBalance() * 60f;
+                String text = (balance >= 0f ? "+" : "") + UI.formatAmount((long)balance);
 
-            float margin = 3f * invScale * markerScale;
+                layout.setText(font, text);
 
-            Draw.color(0f, 0f, 0f, 0.35f);
-            Fill.rect(info.x, info.y, layout.width + margin * 2f, layout.height + margin * 2f);
-            Draw.color();
+                float margin = 3f * invScale * markerScale;
 
-            font.setColor(textColor);
-            font.draw(text, info.x, info.y + layout.height / 2f, 0, Align.center, false);
+                Draw.color(0f, 0f, 0f, 0.35f);
+                Fill.rect(info.x, info.y, layout.width + margin * 2f, layout.height + margin * 2f);
+                Draw.color();
+
+                font.setColor(textColor);
+                font.draw(text, info.x, info.y + layout.height / 2f, 0, Align.center, false);
+            }
+        }finally{
+            Draw.reset();
+            font.getData().setScale(oldScaleX, oldScaleY);
+            font.setColor(Color.white);
+            font.setUseIntegerPositions(ints);
+            Pools.free(layout);
         }
-
-        Draw.reset();
-        font.getData().setScale(1f);
-        font.setColor(Color.white);
-        font.setUseIntegerPositions(ints);
-        Pools.free(layout);
     }
 
     /**
@@ -1041,37 +1056,42 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             }
 
             if(!clipBegin()) return;
+            try{
+                float zoom = renderer.minimap.getZoom();
+                float sz = minimapBaseSize * zoom;
+                float dx = (Core.camera.position.x / tilesize);
+                float dy = (Core.camera.position.y / tilesize);
+                dx = Mathf.clamp(dx, sz, world.width() - sz);
+                dy = Mathf.clamp(dy, sz, world.height() - sz);
 
-            float zoom = renderer.minimap.getZoom();
-            float sz = minimapBaseSize * zoom;
-            float dx = (Core.camera.position.x / tilesize);
-            float dy = (Core.camera.position.y / tilesize);
-            dx = Mathf.clamp(dx, sz, world.width() - sz);
-            dy = Mathf.clamp(dy, sz, world.height() - sz);
+                viewRect.set((dx - sz) * tilesize, (dy - sz) * tilesize, sz * 2f * tilesize, sz * 2f * tilesize);
+                if(width <= 0f || height <= 0f || viewRect.width <= 0f || viewRect.height <= 0f) return;
 
-            viewRect.set((dx - sz) * tilesize, (dy - sz) * tilesize, sz * 2f * tilesize, sz * 2f * tilesize);
+                float scale = width / viewRect.width;
+                float scaleY = height / viewRect.height;
+                if(!Float.isFinite(scale) || !Float.isFinite(scaleY) || scale <= 0f || scaleY <= 0f) return;
+                float invScale = 1f / scale;
 
-            float scale = width / viewRect.width;
-            float invScale = 1f / scale;
+                oldTransform.set(Draw.trans());
 
-            oldTransform.set(Draw.trans());
-
-            transform.set(oldTransform);
-            transform.translate(x, y);
-            transform.scl(Tmp.v1.set(scale, height / viewRect.height));
-            transform.translate(-viewRect.x, -viewRect.y);
-            transform.translate(tilesize / 2f, tilesize / 2f);
-            Draw.trans(transform);
-
-            drawGridColors(invScale);
-            drawBalanceMarkers(invScale);
-            alert.drawHudMinimapMarker(invScale, viewRect);
-            rescueAlert.drawHudMinimapMarker(invScale, viewRect, rescueColor);
-
-            Draw.trans(oldTransform);
-            Draw.reset();
-
-            clipEnd();
+                transform.set(oldTransform);
+                transform.translate(x, y);
+                transform.scl(Tmp.v1.set(scale, scaleY));
+                transform.translate(-viewRect.x, -viewRect.y);
+                transform.translate(tilesize / 2f, tilesize / 2f);
+                Draw.trans(transform);
+                try{
+                    drawGridColors(invScale);
+                    drawBalanceMarkers(invScale);
+                    alert.drawHudMinimapMarker(invScale, viewRect);
+                    rescueAlert.drawHudMinimapMarker(invScale, viewRect, rescueColor);
+                }finally{
+                    Draw.trans(oldTransform);
+                    Draw.reset();
+                }
+            }finally{
+                clipEnd();
+            }
         }
 
         private void drawGridColors(float invScale){
@@ -1112,43 +1132,49 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             float invScalePow = Mathf.pow(invScale, 1f - follow);
 
             Font font = Fonts.outline;
-            GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-
-            boolean ints = font.usesIntegerPositions();
-            font.setUseIntegerPositions(false);
-
+            if(font == null) return;
             float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
-            font.getData().setScale(baseFontScale * invScalePow * markerScale);
+            float targetScale = baseFontScale * invScalePow * markerScale;
+            if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
 
-            Color textColor = Tmp.c2.set(markerColor);
-            textColor.a *= parentAlpha;
+            GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+            boolean ints = font.usesIntegerPositions();
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try{
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(targetScale);
 
-            for(int i = 0; i < cache.markers.size; i++){
-                MarkerInfo info = cache.markers.get(i);
-                PowerGraph graph = info.graph;
-                if(graph == null) continue;
-                if(!viewRect.contains(info.x, info.y)) continue;
+                Color textColor = Tmp.c2.set(markerColor);
+                textColor.a *= parentAlpha;
 
-                float balance = graph.getPowerBalance() * 60f;
-                String text = (balance >= 0f ? "+" : "") + UI.formatAmount((long)balance);
+                for(int i = 0; i < cache.markers.size; i++){
+                    MarkerInfo info = cache.markers.get(i);
+                    PowerGraph graph = info.graph;
+                    if(graph == null) continue;
+                    if(!viewRect.contains(info.x, info.y)) continue;
 
-                layout.setText(font, text);
+                    float balance = graph.getPowerBalance() * 60f;
+                    String text = (balance >= 0f ? "+" : "") + UI.formatAmount((long)balance);
 
-                float margin = 3f * invScalePow * markerScale;
+                    layout.setText(font, text);
 
-                Draw.color(0f, 0f, 0f, 0.35f * parentAlpha);
-                Fill.rect(info.x, info.y, layout.width + margin * 2f, layout.height + margin * 2f);
-                Draw.color();
+                    float margin = 3f * invScalePow * markerScale;
 
-                font.setColor(textColor);
-                font.draw(text, info.x, info.y + layout.height / 2f, 0, Align.center, false);
+                    Draw.color(0f, 0f, 0f, 0.35f * parentAlpha);
+                    Fill.rect(info.x, info.y, layout.width + margin * 2f, layout.height + margin * 2f);
+                    Draw.color();
+
+                    font.setColor(textColor);
+                    font.draw(text, info.x, info.y + layout.height / 2f, 0, Align.center, false);
+                }
+            }finally{
+                Draw.reset();
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setColor(Color.white);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
             }
-
-            Draw.reset();
-            font.getData().setScale(1f);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(ints);
-            Pools.free(layout);
         }
 
         private static Color colorForGraph(int key, Color out){
@@ -1477,52 +1503,57 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
                 return;
             }
 
-            float scaleX = width / viewRect.width;
-            float scaleY = height / viewRect.height;
-            //MI2 maintains rect aspect ratio, so X/Y scales should match; use X as canonical.
-            float scale = scaleX;
-            float invScale = 1f / Math.max(0.000001f, scale);
+            try{
+                if(width <= 0f || height <= 0f || viewRect.width <= 0f || viewRect.height <= 0f) return;
 
-            //Match MI2's draw style: draw a cropped region in UI-space, not a world-space transform.
-            if(drawGridOverlay){
-                Texture overlayTex = cache.getFullOverlayTexture();
-                if(overlayTex != null){
-                    overlayTex.setFilter(Texture.TextureFilter.nearest);
-                    Draw.color(1f, 1f, 1f, parentAlpha);
-                    float invTexWidth = 1f / overlayTex.width / tilesize;
-                    float invTexHeight = 1f / overlayTex.height / tilesize;
-                    float pixmapy = world.height() * tilesize - (viewRect.y + viewRect.height);
-                    Tmp.tr1.set(overlayTex);
-                    Tmp.tr1.set(
-                        viewRect.x * invTexWidth,
-                        pixmapy * invTexHeight,
-                        (viewRect.x + viewRect.width) * invTexWidth,
-                        (pixmapy + viewRect.height) * invTexHeight
-                    );
-                    Draw.rect(Tmp.tr1, x + width / 2f, y + height / 2f, width, height);
+                float scaleX = width / viewRect.width;
+                float scaleY = height / viewRect.height;
+                if(!Float.isFinite(scaleX) || !Float.isFinite(scaleY) || scaleX <= 0f || scaleY <= 0f) return;
+                //MI2 maintains rect aspect ratio, so X/Y scales should match; use X as canonical.
+                float scale = scaleX;
+                float invScale = 1f / Math.max(0.000001f, scale);
+
+                //Match MI2's draw style: draw a cropped region in UI-space, not a world-space transform.
+                if(drawGridOverlay){
+                    Texture overlayTex = cache.getFullOverlayTexture();
+                    if(overlayTex != null && overlayTex.width > 0 && overlayTex.height > 0){
+                        overlayTex.setFilter(Texture.TextureFilter.nearest);
+                        Draw.color(1f, 1f, 1f, parentAlpha);
+                        float invTexWidth = 1f / overlayTex.width / tilesize;
+                        float invTexHeight = 1f / overlayTex.height / tilesize;
+                        float pixmapy = world.height() * tilesize - (viewRect.y + viewRect.height);
+                        Tmp.tr1.set(overlayTex);
+                        Tmp.tr1.set(
+                            viewRect.x * invTexWidth,
+                            pixmapy * invTexHeight,
+                            (viewRect.x + viewRect.width) * invTexWidth,
+                            (pixmapy + viewRect.height) * invTexHeight
+                        );
+                        Draw.rect(Tmp.tr1, x + width / 2f, y + height / 2f, width, height);
+                    }
                 }
+
+                float alpha = Mathf.clamp(gridAlphaInt / 100f) * parentAlpha;
+                float rectAlpha = alpha * 0.18f;
+                for(int ri = 0; ri < cache.markerRects.size; ri++){
+                    MarkerRectInfo mr = cache.markerRects.get(ri);
+                    if(!viewRect.overlaps(mr.worldRect)) continue;
+                    Color baseColor = MinimapOverlay.colorForGraph(mr.colorKey, Tmp.c1);
+                    Color light = Tmp.c2.set(baseColor).lerp(Color.white, 0.75f);
+                    Draw.color(light.r, light.g, light.b, rectAlpha);
+                    float cx = x + (mr.worldRect.x + mr.worldRect.width / 2f - viewRect.x) * scaleX;
+                    float cy = y + (mr.worldRect.y + mr.worldRect.height / 2f - viewRect.y) * scaleY;
+                    Fill.rect(cx, cy, mr.worldRect.width * scaleX, mr.worldRect.height * scaleY);
+                }
+                Draw.color();
+
+                drawBalanceMarkersScreen(scale, invScale);
+                alert.drawMinimapMarkerScreen(viewRect, x, y, scaleX, scaleY, parentAlpha);
+                rescueAlert.drawMinimapMarkerScreen(viewRect, x, y, scaleX, scaleY, parentAlpha, rescueColor);
+            }finally{
+                Draw.reset();
+                clipEnd();
             }
-
-            float alpha = Mathf.clamp(gridAlphaInt / 100f) * parentAlpha;
-            float rectAlpha = alpha * 0.18f;
-            for(int ri = 0; ri < cache.markerRects.size; ri++){
-                MarkerRectInfo mr = cache.markerRects.get(ri);
-                if(!viewRect.overlaps(mr.worldRect)) continue;
-                Color baseColor = MinimapOverlay.colorForGraph(mr.colorKey, Tmp.c1);
-                Color light = Tmp.c2.set(baseColor).lerp(Color.white, 0.75f);
-                Draw.color(light.r, light.g, light.b, rectAlpha);
-                float cx = x + (mr.worldRect.x + mr.worldRect.width / 2f - viewRect.x) * scaleX;
-                float cy = y + (mr.worldRect.y + mr.worldRect.height / 2f - viewRect.y) * scaleY;
-                Fill.rect(cx, cy, mr.worldRect.width * scaleX, mr.worldRect.height * scaleY);
-            }
-            Draw.color();
-
-            drawBalanceMarkersScreen(scale, invScale);
-            alert.drawMinimapMarkerScreen(viewRect, x, y, scaleX, scaleY, parentAlpha);
-            rescueAlert.drawMinimapMarkerScreen(viewRect, x, y, scaleX, scaleY, parentAlpha, rescueColor);
-            Draw.reset();
-
-            clipEnd();
         }
 
         private void drawBalanceMarkersScreen(float scale, float invScale){
@@ -1535,49 +1566,57 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             float follow = Mathf.clamp(Core.settings.getInt(keyHudMarkerFollowScale, 100) / 100f, 0f, 2f);
             float invScalePow = Mathf.pow(invScale, 1f - follow);
 
+            if(viewRect.width <= 0f || viewRect.height <= 0f) return;
             Font font = Fonts.outline;
-            GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
-
-            boolean ints = font.usesIntegerPositions();
-            font.setUseIntegerPositions(false);
+            if(font == null) return;
 
             //Keep MI2U text readable when the minimap is zoomed out; only grow it with the map scale.
             float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
             float screenScale = Math.max(scale, 1f);
-            font.getData().setScale(baseFontScale * invScalePow * markerScale * screenScale);
+            float targetScale = baseFontScale * invScalePow * markerScale * screenScale;
+            if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
 
-            Color textColor = Tmp.c2.set(markerColor);
-            textColor.a *= parentAlpha;
+            GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
+            boolean ints = font.usesIntegerPositions();
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try{
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(targetScale);
 
-            for(int i = 0; i < cache.markers.size; i++){
-                MarkerInfo info = cache.markers.get(i);
-                PowerGraph graph = info.graph;
-                if(graph == null) continue;
-                if(!viewRect.contains(info.x, info.y)) continue;
+                Color textColor = Tmp.c2.set(markerColor);
+                textColor.a *= parentAlpha;
 
-                float balance = graph.getPowerBalance() * 60f;
-                String text = (balance >= 0f ? "+" : "") + UI.formatAmount((long)balance);
+                for(int i = 0; i < cache.markers.size; i++){
+                    MarkerInfo info = cache.markers.get(i);
+                    PowerGraph graph = info.graph;
+                    if(graph == null) continue;
+                    if(!viewRect.contains(info.x, info.y)) continue;
 
-                layout.setText(font, text);
+                    float balance = graph.getPowerBalance() * 60f;
+                    String text = (balance >= 0f ? "+" : "") + UI.formatAmount((long)balance);
 
-                float sx = x + (info.x - viewRect.x) * (width / viewRect.width);
-                float sy = y + (info.y - viewRect.y) * (height / viewRect.height);
+                    layout.setText(font, text);
 
-                float margin = 3f * invScalePow * markerScale * screenScale;
+                    float sx = x + (info.x - viewRect.x) * (width / viewRect.width);
+                    float sy = y + (info.y - viewRect.y) * (height / viewRect.height);
 
-                Draw.color(0f, 0f, 0f, 0.35f * parentAlpha);
-                Fill.rect(sx, sy, layout.width + margin * 2f, layout.height + margin * 2f);
-                Draw.color();
+                    float margin = 3f * invScalePow * markerScale * screenScale;
 
-                font.setColor(textColor);
-                font.draw(text, sx, sy + layout.height / 2f, 0, Align.center, false);
+                    Draw.color(0f, 0f, 0f, 0.35f * parentAlpha);
+                    Fill.rect(sx, sy, layout.width + margin * 2f, layout.height + margin * 2f);
+                    Draw.color();
+
+                    font.setColor(textColor);
+                    font.draw(text, sx, sy + layout.height / 2f, 0, Align.center, false);
+                }
+            }finally{
+                Draw.reset();
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setColor(Color.white);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
             }
-
-            Draw.reset();
-            font.getData().setScale(1f);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(ints);
-            Pools.free(layout);
         }
 
         private boolean updateViewRect(float drawW, float drawH){
@@ -2827,27 +2866,33 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             String text = Core.bundle.get("pgmm.alert.disconnected");
 
             Font font = Fonts.outline;
+            if(font == null) return;
+            float scale = 0.9f / Math.max(0.0001f, Scl.scl(1f));
+            if(!Float.isFinite(scale) || scale <= 0f) return;
+
             GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
             boolean ints = font.usesIntegerPositions();
-            font.setUseIntegerPositions(false);
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try{
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(scale);
 
-            float scale = 0.9f / Scl.scl(1f);
-            font.getData().setScale(scale);
+                layout.setText(font, text);
+                float cx = Core.graphics.getWidth() / 2f;
+                float cy = Core.graphics.getHeight() / 2f + Scl.scl(120f);
 
-            layout.setText(font, text);
-            float cx = Core.graphics.getWidth() / 2f;
-            float cy = Core.graphics.getHeight() / 2f + Scl.scl(120f);
-
-            Draw.color(0f, 0f, 0f, 0.35f);
-            Fill.rect(cx, cy, layout.width + Scl.scl(14f), layout.height + Scl.scl(10f));
-            Draw.color();
-            font.setColor(Color.orange);
-            font.draw(text, cx, cy + layout.height / 2f, 0, Align.center, false);
-
-            font.getData().setScale(1f);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(ints);
-            Pools.free(layout);
+                Draw.color(0f, 0f, 0f, 0.35f);
+                Fill.rect(cx, cy, layout.width + Scl.scl(14f), layout.height + Scl.scl(10f));
+                Draw.color();
+                font.setColor(Color.orange);
+                font.draw(text, cx, cy + layout.height / 2f, 0, Align.center, false);
+            }finally{
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setColor(Color.white);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
+            }
         }
     }
 
@@ -2921,56 +2966,64 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             Draw.z(Drawf.text() + 1f);
 
             Font font = Fonts.outline;
+            if(font == null) return;
+            float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
+            float targetScale = baseFontScale * invScale * 0.95f;
+            if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
+
             GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
             boolean ints = font.usesIntegerPositions();
-            font.setUseIntegerPositions(false);
-            float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
-            font.getData().setScale(baseFontScale * invScale * 0.95f);
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try{
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(targetScale);
 
-            for(int i = 0; i < hints.size; i++){
-                RescueCutHint h = hints.get(i);
-                if(now > h.expiresAt) continue;
-                if(h.hull == null || h.hull.length < 6) continue;
-                if(!rectOverlaps(viewRect, h.minX, h.minY, h.maxX - h.minX, h.maxY - h.minY)) continue;
+                for(int i = 0; i < hints.size; i++){
+                    RescueCutHint h = hints.get(i);
+                    if(now > h.expiresAt) continue;
+                    if(h.hull == null || h.hull.length < 6) continue;
+                    if(!rectOverlaps(viewRect, h.minX, h.minY, h.maxX - h.minX, h.maxY - h.minY)) continue;
 
-                Draw.color(color);
-                Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
-                drawPolyWorld(h.hull);
+                    Draw.color(color);
+                    Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
+                    drawPolyWorld(h.hull);
 
-                float netPerSecond = h.rescueNetPerTick * 60f;
-                String text = "#" + h.rank + " " + (netPerSecond >= 0f ? "+" : "") + UI.formatAmount((long)netPerSecond);
-                layout.setText(font, text);
-                Draw.color(0f, 0f, 0f, 0.35f);
-                Fill.rect(h.centerX, h.centerY, layout.width + 6f * invScale, layout.height + 4f * invScale);
-                Draw.color(color);
-                font.draw(text, h.centerX, h.centerY + layout.height / 2f, 0, Align.center, false);
+                    float netPerSecond = h.rescueNetPerTick * 60f;
+                    String text = "#" + h.rank + " " + (netPerSecond >= 0f ? "+" : "") + UI.formatAmount((long)netPerSecond);
+                    layout.setText(font, text);
+                    Draw.color(0f, 0f, 0f, 0.35f);
+                    Fill.rect(h.centerX, h.centerY, layout.width + 6f * invScale, layout.height + 4f * invScale);
+                    Draw.color(color);
+                    font.draw(text, h.centerX, h.centerY + layout.height / 2f, 0, Align.center, false);
+                }
+
+                for(int i = 0; i < impacts.size; i++){
+                    ImpactDisableHint h = impacts.get(i);
+                    if(now > h.expiresAt) continue;
+                    if(!viewRect.contains(h.x, h.y)) continue;
+
+                    Building b = world.build(h.pos);
+                    float size = b != null ? (b.block.size * tilesize / 2f + 1f) : tilesize * 2f;
+
+                    Draw.color(color);
+                    Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
+                    Lines.square(h.x, h.y, size * invScale, 45f);
+
+                    String text = "!" + h.rank;
+                    layout.setText(font, text);
+                    Draw.color(0f, 0f, 0f, 0.35f);
+                    Fill.rect(h.x, h.y, layout.width + 6f * invScale, layout.height + 4f * invScale);
+                    Draw.color(color);
+                    font.draw(text, h.x, h.y + layout.height / 2f, 0, Align.center, false);
+                }
+            }finally{
+                Draw.reset();
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setColor(Color.white);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
             }
-
-            for(int i = 0; i < impacts.size; i++){
-                ImpactDisableHint h = impacts.get(i);
-                if(now > h.expiresAt) continue;
-                if(!viewRect.contains(h.x, h.y)) continue;
-
-                Building b = world.build(h.pos);
-                float size = b != null ? (b.block.size * tilesize / 2f + 1f) : tilesize * 2f;
-
-                Draw.color(color);
-                Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
-                Lines.square(h.x, h.y, size * invScale, 45f);
-
-                String text = "!" + h.rank;
-                layout.setText(font, text);
-                Draw.color(0f, 0f, 0f, 0.35f);
-                Fill.rect(h.x, h.y, layout.width + 6f * invScale, layout.height + 4f * invScale);
-                Draw.color(color);
-                font.draw(text, h.x, h.y + layout.height / 2f, 0, Align.center, false);
-            }
-
-            Draw.reset();
-            font.getData().setScale(1f);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(ints);
-            Pools.free(layout);
         }
 
         void drawMinimapMarkerScreen(Rect viewRect, float uiX, float uiY, float scaleX, float scaleY, float alpha, Color color){
@@ -3010,55 +3063,62 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             Draw.z(mindustry.graphics.Layer.overlayUI - 1f);
 
             Font font = Fonts.outline;
+            if(font == null) return;
+            float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
+            float targetScale = baseFontScale * invScale;
+            if(!Float.isFinite(targetScale) || targetScale <= 0f) return;
+
             GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
             boolean ints = font.usesIntegerPositions();
-            font.setUseIntegerPositions(false);
-            float baseFontScale = (1f / 1.25f) / Math.max(0.0001f, Scl.scl(1f));
-            font.getData().setScale(baseFontScale * invScale);
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try{
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(targetScale);
 
-            for(int i = 0; i < hints.size; i++){
-                RescueCutHint h = hints.get(i);
-                if(now > h.expiresAt) continue;
-                if(h.hull == null || h.hull.length < 6) continue;
-                if(!rectOverlaps(viewRect, h.minX, h.minY, h.maxX - h.minX, h.maxY - h.minY)) continue;
-                Draw.color(color);
-                Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
-                drawPolyWorld(h.hull);
+                for(int i = 0; i < hints.size; i++){
+                    RescueCutHint h = hints.get(i);
+                    if(now > h.expiresAt) continue;
+                    if(h.hull == null || h.hull.length < 6) continue;
+                    if(!rectOverlaps(viewRect, h.minX, h.minY, h.maxX - h.minX, h.maxY - h.minY)) continue;
+                    Draw.color(color);
+                    Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
+                    drawPolyWorld(h.hull);
 
-                float netPerSecond = h.rescueNetPerTick * 60f;
-                String text = "#" + h.rank + " " + (netPerSecond >= 0f ? "+" : "") + UI.formatAmount((long)netPerSecond);
-                layout.setText(font, text);
-                Draw.color(0f, 0f, 0f, 0.35f);
-                Fill.rect(h.centerX, h.centerY, layout.width + 6f * invScale, layout.height + 4f * invScale);
-                Draw.color(color);
-                font.draw(text, h.centerX, h.centerY + layout.height / 2f, 0, Align.center, false);
+                    float netPerSecond = h.rescueNetPerTick * 60f;
+                    String text = "#" + h.rank + " " + (netPerSecond >= 0f ? "+" : "") + UI.formatAmount((long)netPerSecond);
+                    layout.setText(font, text);
+                    Draw.color(0f, 0f, 0f, 0.35f);
+                    Fill.rect(h.centerX, h.centerY, layout.width + 6f * invScale, layout.height + 4f * invScale);
+                    Draw.color(color);
+                    font.draw(text, h.centerX, h.centerY + layout.height / 2f, 0, Align.center, false);
+                }
+
+                for(int i = 0; i < impacts.size; i++){
+                    ImpactDisableHint h = impacts.get(i);
+                    if(now > h.expiresAt) continue;
+                    if(!viewRect.contains(h.x, h.y)) continue;
+
+                    Building b = world.build(h.pos);
+                    float size = b != null ? (b.block.size * tilesize / 2f + 1f) : tilesize * 2f;
+                    Draw.color(color);
+                    Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
+                    Lines.square(h.x, h.y, size * invScale, 45f);
+
+                    String text = "!" + h.rank;
+                    layout.setText(font, text);
+                    Draw.color(0f, 0f, 0f, 0.35f);
+                    Fill.rect(h.x, h.y, layout.width + 6f * invScale, layout.height + 4f * invScale);
+                    Draw.color(color);
+                    font.draw(text, h.x, h.y + layout.height / 2f, 0, Align.center, false);
+                }
+            }finally{
+                Draw.reset();
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setColor(Color.white);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
             }
-
-            for(int i = 0; i < impacts.size; i++){
-                ImpactDisableHint h = impacts.get(i);
-                if(now > h.expiresAt) continue;
-                if(!viewRect.contains(h.x, h.y)) continue;
-
-                Building b = world.build(h.pos);
-                float size = b != null ? (b.block.size * tilesize / 2f + 1f) : tilesize * 2f;
-                Draw.color(color);
-                Lines.stroke(Scl.scl(Core.settings.getInt(keyRescueStroke, 2)) * invScale);
-                Lines.square(h.x, h.y, size * invScale, 45f);
-
-                String text = "!" + h.rank;
-                layout.setText(font, text);
-                Draw.color(0f, 0f, 0f, 0.35f);
-                Fill.rect(h.x, h.y, layout.width + 6f * invScale, layout.height + 4f * invScale);
-                Draw.color(color);
-                font.draw(text, h.x, h.y + layout.height / 2f, 0, Align.center, false);
-            }
-
-            Draw.reset();
-
-            font.getData().setScale(1f);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(ints);
-            Pools.free(layout);
         }
 
         void drawScreenText(){
@@ -3073,27 +3133,33 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             String text = Core.bundle.get(key, fallback);
 
             Font font = Fonts.outline;
+            if(font == null) return;
+            float scale = 0.9f / Math.max(0.0001f, Scl.scl(1f));
+            if(!Float.isFinite(scale) || scale <= 0f) return;
+
             GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
             boolean ints = font.usesIntegerPositions();
-            font.setUseIntegerPositions(false);
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
+            try{
+                font.setUseIntegerPositions(false);
+                font.getData().setScale(scale);
 
-            float scale = 0.9f / Scl.scl(1f);
-            font.getData().setScale(scale);
+                layout.setText(font, text);
+                float cx = Core.graphics.getWidth() / 2f;
+                float cy = Core.graphics.getHeight() / 2f + Scl.scl(150f);
 
-            layout.setText(font, text);
-            float cx = Core.graphics.getWidth() / 2f;
-            float cy = Core.graphics.getHeight() / 2f + Scl.scl(150f);
-
-            Draw.color(0f, 0f, 0f, 0.35f);
-            Fill.rect(cx, cy, layout.width + Scl.scl(14f), layout.height + Scl.scl(10f));
-            Draw.color();
-            font.setColor(Color.scarlet);
-            font.draw(text, cx, cy + layout.height / 2f, 0, Align.center, false);
-
-            font.getData().setScale(1f);
-            font.setColor(Color.white);
-            font.setUseIntegerPositions(ints);
-            Pools.free(layout);
+                Draw.color(0f, 0f, 0f, 0.35f);
+                Fill.rect(cx, cy, layout.width + Scl.scl(14f), layout.height + Scl.scl(10f));
+                Draw.color();
+                font.setColor(Color.scarlet);
+                font.draw(text, cx, cy + layout.height / 2f, 0, Align.center, false);
+            }finally{
+                font.getData().setScale(oldScaleX, oldScaleY);
+                font.setColor(Color.white);
+                font.setUseIntegerPositions(ints);
+                Pools.free(layout);
+            }
         }
 
         private boolean rectOverlaps(Rect view, float x, float y, float w, float h){
@@ -3150,7 +3216,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
 
         /** Clears OverlayUI's cached Window pref size when the window is being resized. */
         private void syncHostedSize(){
-            if(!hostedByOverlayUI || width <= 0.001f) return;
+            if(!hostedByOverlayUI || !Float.isFinite(width) || !Float.isFinite(height) || width < 16f || height < 16f) return;
             if(width != lastHostedWidth || height != lastHostedHeight){
                 lastHostedWidth = width;
                 lastHostedHeight = height;
@@ -3175,7 +3241,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
 
         @Override
         public float getPrefWidth(){
-            if(hostedByOverlayUI && width > 0.001f){
+            if(hostedByOverlayUI && Float.isFinite(width) && width >= 16f){
                 return width;
             }
             return super.getPrefWidth();
@@ -3183,7 +3249,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
 
         @Override
         public float getPrefHeight(){
-            if(hostedByOverlayUI && height > 0.001f){
+            if(hostedByOverlayUI && Float.isFinite(height) && height >= 16f){
                 return height;
             }
             return super.getPrefHeight();
@@ -3375,7 +3441,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
 
         /** Clears OverlayUI's cached Window pref size when the window is being resized. */
         private void syncHostedSize(){
-            if(!hostedByOverlayUI || width <= 0.001f) return;
+            if(!hostedByOverlayUI || !Float.isFinite(width) || !Float.isFinite(height) || width < 16f || height < 16f) return;
             if(width != lastHostedWidth || height != lastHostedHeight){
                 lastHostedWidth = width;
                 lastHostedHeight = height;
@@ -3406,7 +3472,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         @Override
         public float getPrefWidth(){
             if(hostedByOverlayUI){
-                return width > 0.001f ? width : super.getPrefWidth();
+                return (Float.isFinite(width) && width >= 16f) ? width : super.getPrefWidth();
             }
             float screen = Core.graphics == null ? 380f : Core.graphics.getWidth() - Scl.scl(8f);
             float pref = Math.max(380f, super.getPrefWidth());
@@ -3417,7 +3483,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
         public float getPrefHeight(){
             //Hosted mode must report its own current size, not parent.height: OverlayUI packs the
             //content table after a resize, and parent.height would add the header again each pack.
-            if(hostedByOverlayUI && height > 0.001f){
+            if(hostedByOverlayUI && Float.isFinite(height) && height >= 16f){
                 return height;
             }
             return super.getPrefHeight();
@@ -3822,7 +3888,8 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             Font font = Fonts.outline;
             if(font == null) return;
             boolean ints = font.usesIntegerPositions();
-            float oldScale = font.getData().scaleX;
+            float oldScaleX = font.getData().scaleX;
+            float oldScaleY = font.getData().scaleY;
             font.setUseIntegerPositions(false);
             font.getData().setScale(0.62f);
 
@@ -3932,7 +3999,7 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
                 hoverIndex = -1;
             }
             }finally{
-                restoreFont(font, ints, oldScale);
+                restoreFont(font, ints, oldScaleX, oldScaleY);
             }
         }
 
@@ -4011,11 +4078,14 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             }
             GlyphLayout layout = Pools.obtain(GlyphLayout.class, GlyphLayout::new);
             float max = 0f;
-            for(int i = 0; i < tipLines.size; i++){
-                layout.setText(font, tipLines.get(i));
-                max = Math.max(max, layout.width);
+            try{
+                for(int i = 0; i < tipLines.size; i++){
+                    layout.setText(font, tipLines.get(i));
+                    max = Math.max(max, layout.width);
+                }
+            }finally{
+                Pools.free(layout);
             }
-            Pools.free(layout);
             tipWidth = max + 12f;
         }
 
@@ -4052,8 +4122,8 @@ public class PowerGridMinimapMod extends mindustry.mod.Mod{
             }
         }
 
-        private static void restoreFont(Font font, boolean ints, float oldScale){
-            font.getData().setScale(oldScale);
+        private static void restoreFont(Font font, boolean ints, float oldScaleX, float oldScaleY){
+            font.getData().setScale(oldScaleX, oldScaleY);
             font.setColor(Color.white);
             font.setUseIntegerPositions(ints);
             Draw.reset();

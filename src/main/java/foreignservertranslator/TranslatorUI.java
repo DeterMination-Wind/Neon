@@ -231,7 +231,7 @@ public class TranslatorUI extends UI{
         translateOne(info, translated -> {
             Element old = translatedPopups.remove(popupKey);
             if(old != null) old.remove();
-            Element clone = showPopupClone(translated, duration, top, bottom);
+            Element clone = showPopupClone(popupKey, translated, duration, top, bottom);
             if(clone != null) translatedPopups.put(popupKey, clone);
         });
     }
@@ -430,14 +430,22 @@ public class TranslatorUI extends UI{
         return overlay;
     }
 
-    private Element showPopupClone(String text, float duration, int top, int bottom){
+    private Element showPopupClone(String popupKey, String text, float duration, int top, int bottom){
         if(Core.scene == null || !TranslatorFeature.shouldTranslateServerText(text)) return null;
 
         Table overlay = new Table();
         overlay.touchable = Touchable.disabled;
         overlay.setFillParent(true);
         overlay.left();
-        overlay.actions(Actions.delay(duration), Actions.remove());
+        overlay.actions(
+            Actions.delay(duration),
+            Actions.run(() -> {
+                if(translatedPopups.get(popupKey) == overlay){
+                    translatedPopups.remove(popupKey);
+                }
+            }),
+            Actions.remove()
+        );
         overlay.table(Styles.black3, box -> box.margin(4f).add(text).style(Styles.outlineLabel).width(cloneContentWidth()).wrap())
             .width(cloneOuterWidth()).pad(clampedPad(top), cloneLeftPad(), clampedPad(bottom), 0f);
         Core.scene.add(overlay);

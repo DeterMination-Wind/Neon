@@ -653,6 +653,7 @@ public class OverlayUI {
 
         private void applyScale() {
             float scale = data.getValue().getScale();
+            if (!Float.isFinite(scale) || scale <= 0f) return;
             x = (x + width / 2f) - (width * scale) / 2f;
             y = (y + height / 2f) - (height * scale) / 2f;
             width *= scale;
@@ -661,8 +662,8 @@ public class OverlayUI {
         }
 
         private void unapplyScale() {
-            if (data.getValue().getScale() <= 0f) return;
             float scale = data.getValue().getScale();
+            if (!Float.isFinite(scale) || scale <= 0f) return;
             x = (x + width / 2f) - (width / scale) / 2f;
             y = (y + height / 2f) - (height / scale) / 2f;
             width /= scale;

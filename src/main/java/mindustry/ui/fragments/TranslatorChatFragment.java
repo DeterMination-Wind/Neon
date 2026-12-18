@@ -56,9 +56,14 @@ public class TranslatorChatFragment extends ChatFragment{
 
     public void installOver(ChatFragment oldFragment){
         if(Core.scene == null) return;
-        Core.scene.root.addChild(this);
-        Core.scene.root.swapActor(oldFragment, this);
-        Core.scene.root.removeChild(oldFragment);
+        arc.scene.Group targetParent = (oldFragment != null && oldFragment.parent != null)
+            ? oldFragment.parent
+            : Core.scene.root;
+        targetParent.addChild(this);
+        if(oldFragment != null && oldFragment.parent == targetParent){
+            targetParent.swapActor(oldFragment, this);
+            targetParent.removeChild(oldFragment);
+        }
     }
 
     @Override

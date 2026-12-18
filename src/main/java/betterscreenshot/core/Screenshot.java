@@ -140,13 +140,17 @@ public class Screenshot {
                     camera.update();
 
                     // 大图按块渲染：每块都在同一个 FrameBuffer 中完成，减少对象创建。
+                    Pixmap pixmap;
                     buffer.begin();
-                    Gl.viewport(0, 0, cw, ch);
-                    Gl.clearColor(0f, 0f, 0f, 0f);
-                    Gl.clear(Gl.colorBufferBit);
-                    scene.draw();
-                    Pixmap pixmap = ScreenUtils.getFrameBufferPixmap(0, 0, cw, ch, true);
-                    buffer.end();
+                    try {
+                        Gl.viewport(0, 0, cw, ch);
+                        Gl.clearColor(0f, 0f, 0f, 0f);
+                        Gl.clear(Gl.colorBufferBit);
+                        scene.draw();
+                        pixmap = ScreenUtils.getFrameBufferPixmap(0, 0, cw, ch, true);
+                    } finally {
+                        buffer.end();
+                    }
 
                     result.draw(pixmap, px, result.height - py - ch);
                     pixmap.dispose();
@@ -250,17 +254,21 @@ public class Screenshot {
                     );
                     Core.camera.update();
 
+                    Pixmap pixmap;
                     buffer.begin();
-                    Gl.viewport(0, 0, chunkWidth, chunkHeight);
-                    Gl.clearColor(0f, 0f, 0f, 0f);
-                    Gl.clear(Gl.colorBufferBit);
+                    try {
+                        Gl.viewport(0, 0, chunkWidth, chunkHeight);
+                        Gl.clearColor(0f, 0f, 0f, 0f);
+                        Gl.clear(Gl.colorBufferBit);
 
-                    Draw.proj(Core.camera);
-                    Vars.renderer.draw();
-                    Draw.flush();
+                        Draw.proj(Core.camera);
+                        Vars.renderer.draw();
+                        Draw.flush();
 
-                    Pixmap pixmap = ScreenUtils.getFrameBufferPixmap(0, 0, chunkWidth, chunkHeight, true);
-                    buffer.end();
+                        pixmap = ScreenUtils.getFrameBufferPixmap(0, 0, chunkWidth, chunkHeight, true);
+                    } finally {
+                        buffer.end();
+                    }
 
                     result.draw(pixmap, pixmapX, estimate.height - pixmapY - chunkHeight);
                     pixmap.dispose();

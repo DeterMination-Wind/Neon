@@ -6,6 +6,7 @@ import logicsugar.assist.expr.ExprIntrinsics;
 import logicsugar.assist.expr.SugarConstants;
 import logicsugar.assist.expr.UnitIntrinsics;
 import arc.Core;
+import logicsugar.assist.ts.TsCatalog;
 import logicsugar.assist.ts.TsCompletionEngine;
 import logicsugar.assist.ts.TsCompletionItem;
 import logicsugar.assist.ts.TsZhGloss;
@@ -111,6 +112,18 @@ public final class CompletionEngine{
             addPostfix(out, "planet()", UnitIntrinsics.PLANET + "(" + ctx.receiver + ")",
                 "-> " + UnitIntrinsics.PLANET + "(" + ctx.receiver + ")",
                 ctx.receiverStart, lowerPrefix, 750);
+        }
+
+        String receiverType = "@unit".equals(ctx.receiver) ? "unit" : null;
+        if("@this".equals(ctx.receiver) || (index != null && index.linkedBuildings.contains(ctx.receiver))){
+            receiverType = "building";
+        }
+        for(TsCatalog.ContentEntry entry : TsCatalog.patchSensors()){
+            int score = TsCompletionEngine.patchSensorScore(entry, ctx.prefix, receiverType);
+            if(score < 0) continue;
+            String insert = ctx.explicitAt ? entry.atName : entry.atName.substring(1);
+            out.add(new CompletionItem(insert, insert, entry.localizedName, Kind.SENSOR,
+                ctx.replaceStart, 0, 690 + score));
         }
 
         Collection<String> sensors = ExprCompiler.sensorMemberNames(privileged);
@@ -233,16 +246,7 @@ public final class CompletionEngine{
 
         // 5. Built-in mlog literals & Code View's TsCompletionEngine for all @ symbols
         // (live content, localized Chinese names, built-ins, @__ constants, LAccess sensors).
-        if(!ctx.explicitAt){
-            for(String builtin : BUILTIN_VARS){
-                if(seen.add(builtin)){
-                    addMatch(out, builtin, builtin, "mlog builtin", Kind.BUILTIN,
-                        ctx.replaceStart, 0, lowerPrefix, 620);
-                }
-            }
-        }
-        if(ctx.explicitAt || !lowerPrefix.isEmpty()){
-            int bonus = ctx.explicitAt ? 600 : 560;
+        if(ctx.explicitAt){
             boolean zhLocale = isChineseLocale();
             List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
             for(TsCompletionItem ti : tsItems){
@@ -252,7 +256,27 @@ public final class CompletionEngine{
                 String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
                 if(detail == null || detail.isEmpty()) detail = ti.detail;
                 out.add(new CompletionItem(ti.label, ti.insertText, detail, mappedKind,
-                    ctx.replaceStart, ti.cursorOffset, bonus + ti.score));
+                    ctx.replaceStart, ti.cursorOffset, 600 + ti.score));
+            }
+        }else{
+            for(String builtin : BUILTIN_VARS){
+                if(seen.add(builtin)){
+                    addMatch(out, builtin, builtin, "mlog builtin", Kind.BUILTIN,
+                        ctx.replaceStart, 0, lowerPrefix, 620);
+                }
+            }
+            if(!lowerPrefix.isEmpty()){
+                boolean zhLocale = isChineseLocale();
+                List<TsCompletionItem> tsItems = TsCompletionEngine.completeAtSymbols(ctx.prefix, ctx.replaceStart, MAX_RESULTS);
+                for(TsCompletionItem ti : tsItems){
+                    if(!seen.add(ti.label)) continue;
+                    Kind mappedKind = ti.kind == TsCompletionItem.Kind.SENSOR ? Kind.SENSOR
+                        : (ti.kind == TsCompletionItem.Kind.AT_VAR ? Kind.BUILTIN : Kind.CONSTANT);
+                    String detail = zhLocale ? TsZhGloss.lookup(ti) : ti.typeTag;
+                    if(detail == null || detail.isEmpty()) detail = ti.detail;
+                    out.add(new CompletionItem(ti.label, ti.insertText, detail, mappedKind,
+                        ctx.replaceStart, ti.cursorOffset, 560 + ti.score));
+                }
             }
         }
 

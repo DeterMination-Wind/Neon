@@ -6,12 +6,12 @@
 
 ### 本次修复
 
-- **内置 LogicSugar 升级到 v6.4.7，修复积木输入框补全无法识别带 `-` 的变量名（如 `my-var`）的问题**
-- **修复积木视图切换 `Jump` 等动态积木的条件/模式后，移动端输入框回退原版样式的问题**
+- **内置 LogicSugar 升级到 v6.4.8，修复在地图编辑器“地图目标”中编辑代码为空（`code == null`）的逻辑目标时因 `NullPointerException` 崩溃的问题**
+- **同步 LogicSugar 最新地图数据补丁（DP）内容引用、补全与 UI 生命周期修复**
 
 ## English
 
 ### Fixed
 
-- **Bundled LogicSugar is updated to v6.4.7, fixing block-editor input autocomplete failing to recognize hyphenated variable names (e.g. `my-var`)**
-- **Fixed mobile input fields reverting to the vanilla input dialog after changing conditions/modes on dynamic blocks such as `Jump`**
+- **Bundled LogicSugar is updated to v6.4.8, fixing a `NullPointerException` crash when opening the logic editor from Map Objectives with uninitialized (`null`) code**
+- **Synced latest LogicSugar data-patch (DP) content references, completion, and UI lifecycle fixes**

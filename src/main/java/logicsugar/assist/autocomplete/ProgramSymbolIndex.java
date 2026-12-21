@@ -322,8 +322,9 @@ public final class ProgramSymbolIndex{
     }
 
     private void addVar(String raw){
-        if(!isValidSymbol(raw, true)) return;
+        if(!isValidMlogVarName(raw)) return;
         String name = raw.trim();
+        if(name.startsWith("@") || "~".equals(name)) return;
         if(VarDisplayFilter.isSugarInternal(name)) return;
         if(isLiteral(name)) return;
         variables.add(name);
@@ -335,7 +336,7 @@ public final class ProgramSymbolIndex{
         List<String> list = new ArrayList<>(parts.length);
         for(String p : parts){
             String t = p.trim();
-            if(isValidSymbol(t) && !VarDisplayFilter.isSugarInternal(t)){
+            if(isValidSymbol(t) && !t.startsWith("@") && !VarDisplayFilter.isSugarInternal(t)){
                 list.add(t);
             }
         }
@@ -343,19 +344,28 @@ public final class ProgramSymbolIndex{
     }
 
     private static boolean isValidSymbol(String raw){
-        return isValidSymbol(raw, false);
-    }
-
-    /** Only ordinary mlog variables may contain '-' after the leading letter or '_'. */
-    private static boolean isValidSymbol(String raw, boolean allowHyphen){
         if(raw == null) return false;
         String t = raw.trim();
-        if(t.isEmpty()) return false;
+        if(t.isEmpty() || t.equals("~")) return false;
         char first = t.charAt(0);
         if(!(Character.isLetter(first) || first == '_')) return false;
         for(int i = 1; i < t.length(); i++){
             char c = t.charAt(i);
-            if(!(Character.isLetterOrDigit(c) || c == '_' || (allowHyphen && c == '-'))) return false;
+            if(!(Character.isLetterOrDigit(c) || c == '_')) return false;
+        }
+        return true;
+    }
+
+    /** Ordinary mlog variable names may contain '-' after the leading letter or '_' (e.g. my-var, unit-hp-1). */
+    private static boolean isValidMlogVarName(String raw){
+        if(raw == null) return false;
+        String t = raw.trim();
+        if(t.isEmpty() || t.equals("~")) return false;
+        char first = t.charAt(0);
+        if(!(Character.isLetter(first) || first == '_')) return false;
+        for(int i = 1; i < t.length(); i++){
+            char c = t.charAt(i);
+            if(!(Character.isLetterOrDigit(c) || c == '_' || c == '-')) return false;
         }
         return true;
     }

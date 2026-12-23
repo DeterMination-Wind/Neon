@@ -6,16 +6,20 @@
 
 ### 本次修复
 
-- **内置 LogicSugar 升级到 v6.4.9**
-- **修复代码视图下带 `-` 连字符变量在 `if`/`elif`/`while` 条件、整除（`//` / `Math.floor(a / b)`）及复合表达式中错误生成 `_t0`/`_t1`/`_tmp0` 临时变量的问题，并支持连字符变量重命名**
-- **补全 `Math.emod`、`%%` 欧几里得取模、`Math.idiv`、`Math.logn` 运算与代码/积木双向折回**
-- **优化表达式逻辑或（`||`）与比较型逻辑与（`&&`）编译，改用 `select` 实现 3 行完成 `if` 复合条件判断**
+- **内置 LogicSugar 升级到 v6.4.10**
+- **修复 `if` 等表达式处理带 `-` 连字符变量时错误将反引号 `` `` `` 编入产物变量名导致变成新变量的问题**
+- **修复逻辑编辑菜单中的“重新运行”点击无反应、未重新加载处理器的问题**
+- **单位池操作积木切换操作类型改为列表弹窗选择（与“控制单位”语句一致）**
+- **优化移动端积木输入框“确定”按钮尺寸与底部边距，点击按钮下方不再误判为取消**
+- **在变量面板中显示单位池槽位变量（`__ls_up_<池名>_<编号>`），方便调试查看实时单位池状态（内部临时变量仍保持隐藏）**
 
 ## English
 
 ### Fixed
 
-- **Bundled LogicSugar is updated to v6.4.9**
-- **Fixed hyphenated variable names in Code View `if`/`elif`/`while` conditions, floor division (`//` / `Math.floor(a / b)`), and expressions spilling into `_t0`/`_t1`/`_tmp0` temporaries, plus symbol rename support**
-- **Added `Math.emod`, `%%` Euclidean modulo, `Math.idiv`, and `Math.logn` with Code/Block round-trip support**
-- **Optimized logical OR (`||`) and comparison-RHS logical AND (`&&`) via `select`, lowering `if` compound conditions to 3 instructions total**
+- **Bundled LogicSugar is updated to v6.4.10**
+- **Fixed hyphenated variable names in `if`/expression conditions leaking backticks (`` `a-b` ``) into compiled mlog variable names**
+- **Fixed the Edit menu's "Restart" button doing nothing when the logic code was unchanged**
+- **Changed UnitPool operation block selector from cycling to a popup list picker (matching Unit Control)**
+- **Enlarged mobile block-field dialog's Apply button and ignored accidental taps below the sheet so slips under Apply never cancel**
+- **Exposed UnitPool slot variables (`__ls_up_<pool>_<index>`) in variable viewers for live pool debugging while keeping internal scratch variables hidden**

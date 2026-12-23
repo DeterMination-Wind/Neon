@@ -6,14 +6,25 @@ import arc.struct.ObjectMap;
 import arc.struct.Seq;
 import arc.util.Http;
 import arc.util.Strings;
+import arc.util.serialization.Base64Coder;
 import arc.util.serialization.Jval;
 import mindustry.mod.Mods;
 
+import java.nio.charset.StandardCharsets;
+import java.security.KeyFactory;
+import java.security.PublicKey;
+import java.security.Signature;
+import java.security.spec.X509EncodedKeySpec;
 import java.util.Locale;
 
 public final class RepoResolver{
     // 镜像地址,host 在每次请求前运行时解析为 IPv4(见 PlayMirrorResolver),解析失败回退域名原样
     private static final String modIndexUrl = "http://play.mindustry.men/github/repos/Anuken/mindustry-mods/mods.json";
+    // mods.json 验签公钥（X.509 SPKI DER, Base64）。轮换时在数组中追加 next 公钥。
+    private static final String[] modIndexPublicKeys = {
+        "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEiwjJMDteNgVpBFjut1VozM/hle/os2zkLAj7BO/gGjlVzml66IQhCsDOh7A3jBWq7DvwInGvheTbTuY3vA7yYw=="
+    };
+    private static final int modIndexMaxAttempts = 2;
     private static final ObjectMap<String, String> builtinMap = new ObjectMap<>();
     private static final ObjectMap<String, String> modIndexMap = new ObjectMap<>();
     private static final Seq<Cons<Boolean>> modIndexWaiters = new Seq<>();
@@ -94,20 +105,82 @@ public final class RepoResolver{
         if(modIndexLoading) return;
 
         modIndexLoading = true;
-        PlayMirrorResolver.resolveHostAsync(modIndexUrl, resolvedUrl -> {
-            Http.get(resolvedUrl)
-            .timeout(30000)
-            .header("User-Agent", "Mindustry")
-            .error(e -> finishModIndex(false))
-            .submit(res -> {
-                try{
-                    parseModIndex(Jval.read(res.getResultAsString()));
-                    finishModIndex(!modIndexMap.isEmpty());
-                }catch(Throwable t){
-                    finishModIndex(false);
-                }
-            });
+        PlayMirrorResolver.resolveHostAsync(modIndexUrl, resolvedUrl -> loadModIndexAttempt(resolvedUrl, 0));
+    }
+
+    private static void loadModIndexAttempt(String modsUrl, int attempt){
+        Http.get(modsUrl)
+        .timeout(30000)
+        .header("User-Agent", "Mindustry")
+        .header("Accept-Encoding", "identity")
+        .error(e -> retryModIndex(modsUrl, attempt))
+        .submit(res -> {
+            byte[] jsonBytes = res.getResult();
+            if(jsonBytes == null || jsonBytes.length == 0){
+                retryModIndex(modsUrl, attempt);
+                return;
+            }
+            fetchModIndexSignature(modsUrl, attempt, jsonBytes);
         });
+    }
+
+    private static void fetchModIndexSignature(String modsUrl, int attempt, byte[] jsonBytes){
+        Http.get(modsUrl + ".sig")
+        .timeout(30000)
+        .header("User-Agent", "Mindustry")
+        .header("Accept-Encoding", "identity")
+        .error(e -> retryModIndex(modsUrl, attempt))
+        .submit(res -> {
+            try{
+                String sigBase64 = res.getResultAsString();
+                if(sigBase64 == null || !verifyModIndexSignature(jsonBytes, sigBase64.trim())){
+                    retryModIndex(modsUrl, attempt);
+                    return;
+                }
+
+                parseModIndex(Jval.read(new String(jsonBytes, StandardCharsets.UTF_8)));
+                finishModIndex(!modIndexMap.isEmpty());
+            }catch(Throwable t){
+                retryModIndex(modsUrl, attempt);
+            }
+        });
+    }
+
+    private static void retryModIndex(String modsUrl, int attempt){
+        if(attempt + 1 < modIndexMaxAttempts){
+            loadModIndexAttempt(modsUrl, attempt + 1);
+        }else{
+            finishModIndex(false);
+        }
+    }
+
+    private static boolean verifyModIndexSignature(byte[] jsonBytes, String sigBase64){
+        if(jsonBytes == null || jsonBytes.length == 0 || sigBase64 == null || sigBase64.isEmpty()) return false;
+
+        byte[] signatureBytes;
+        try{
+            signatureBytes = Base64Coder.decode(sigBase64);
+        }catch(Throwable t){
+            return false;
+        }
+        if(signatureBytes == null || signatureBytes.length == 0) return false;
+
+        for(String encodedKey : modIndexPublicKeys){
+            if(encodedKey == null || encodedKey.trim().isEmpty()) continue;
+            try{
+                byte[] keyBytes = Base64Coder.decode(encodedKey.trim());
+                PublicKey publicKey = KeyFactory.getInstance("EC")
+                    .generatePublic(new X509EncodedKeySpec(keyBytes));
+                Signature verifier = Signature.getInstance("SHA256withECDSA");
+                verifier.initVerify(publicKey);
+                verifier.update(jsonBytes);
+                if(verifier.verify(signatureBytes)){
+                    return true;
+                }
+            }catch(Throwable ignored){
+            }
+        }
+        return false;
     }
 
     public static String resolveIndexedRepo(Mods.LoadedMod mod){

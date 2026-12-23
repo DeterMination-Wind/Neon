@@ -548,8 +548,9 @@ public final class TsCompletionEngine{
         if(cl.startsWith(ql)) return 700 - Math.min(200, c.length() - q.length());
         int sub = cl.indexOf(ql);
         if(sub >= 0){
-            boolean boundary = sub > 0 && (c.charAt(sub - 1) == '_' || c.charAt(sub - 1) == '-'
-                || Character.isUpperCase(c.charAt(sub)));
+            boolean sameLen = cl.length() == c.length();
+            boolean boundary = sub > 0 && (cl.charAt(sub - 1) == '_' || cl.charAt(sub - 1) == '-'
+                || (sameLen && Character.isUpperCase(c.charAt(sub))));
             return (boundary ? 450 : 250) - Math.min(100, sub * 5);
         }
         return -1;

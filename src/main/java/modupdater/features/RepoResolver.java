@@ -223,13 +223,36 @@ public final class RepoResolver{
             s = s.substring(0, s.length() - 1);
         }
 
-        String[] seg = s.split("/");
-        if(seg.length < 2) return "";
+        String[] seg = s.split("/", -1);
+        if(seg.length != 2) return "";
         String owner = seg[0].trim();
         String name = seg[1].trim();
-        if(owner.isEmpty() || name.isEmpty()) return "";
-        if(owner.contains(" ") || name.contains(" ")) return "";
+        if(!isValidGitHubOwner(owner) || !isValidGitHubRepo(name)) return "";
         return owner + "/" + name;
+    }
+
+    private static boolean isValidGitHubOwner(String s){
+        if(s == null || s.isEmpty() || s.length() > 39) return false;
+        if(s.startsWith("-") || s.endsWith("-") || s.contains("--")) return false;
+        for(int i = 0; i < s.length(); i++){
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '-';
+            if(!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean isValidGitHubRepo(String s){
+        if(s == null || s.isEmpty() || s.length() > 100) return false;
+        if(".".equals(s) || "..".equals(s)) return false;
+        for(int i = 0; i < s.length(); i++){
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if(!ok) return false;
+        }
+        return true;
     }
 
     private static void finishModIndex(boolean success){

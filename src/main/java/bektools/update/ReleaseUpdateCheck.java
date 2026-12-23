@@ -21,8 +21,12 @@ import mindustry.ui.dialogs.BaseDialog;
 
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.URI;
+import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Locale;
 
 import static bektools.update.VersionNumbers.compareVersions;
 import static bektools.update.VersionNumbers.normalizeVersion;
@@ -54,12 +58,14 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
         final String url;
         final long sizeBytes;
         final int downloadCount;
+        final String sha256;
 
-        AssetInfo(String name, String url, long sizeBytes, int downloadCount){
+        AssetInfo(String name, String url, long sizeBytes, int downloadCount, String sha256){
             this.name = name == null ? "" : name;
             this.url = url == null ? "" : url;
             this.sizeBytes = sizeBytes;
             this.downloadCount = downloadCount;
+            this.sha256 = sha256 == null ? "" : sha256;
         }
     }
 
@@ -329,19 +335,46 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
         d.show();
     }
 
-    private static void startDownloadAndInstall(Mods.LoadedMod mod, AssetInfo asset, String url){
+    private void startDownloadAndInstall(Mods.LoadedMod mod, AssetInfo asset, String url){
         if(Vars.ui == null) return;
+
+        final String trimmedUrl = url == null ? "" : url.trim();
+        final boolean viaMirror = trimmedUrl.startsWith(mirrorPrefix);
+        final String directUrl = viaMirror ? trimmedUrl.substring(mirrorPrefix.length()) : trimmedUrl;
+
+        if(!isTrustedReleaseUrl(directUrl, owner, repo)){
+            Vars.ui.showErrorMessage("已拒绝从不受信任的下载地址更新：仅允许当前仓库的 GitHub Release HTTPS 地址。");
+            return;
+        }
+
+        final String expectedSha256 = asset == null ? "" : asset.sha256;
+        if(viaMirror && expectedSha256.isEmpty()){
+            Vars.ui.showErrorMessage("当前 Release 缺少官方 SHA-256 摘要，已拒绝通过第三方镜像下载，请取消勾选镜像后直连 GitHub。");
+            return;
+        }
+
+        final String safeName = sanitizeAssetFileName(asset == null ? "" : asset.name);
+        if(safeName.isEmpty()){
+            Vars.ui.showErrorMessage("已拒绝非法的更新文件名。");
+            return;
+        }
 
         Fi dir = Vars.tmpDirectory.child("mod-update");
         dir.mkdirs();
         //keep folder tidy; only keep current download target
         for(Fi f : dir.list()){
-            if(!f.name().equals(asset.name)){
+            if(!f.name().equals(safeName)){
                 try{ f.delete(); }catch(Throwable ignored){}
             }
         }
 
-        Fi file = dir.child(asset.name);
+        Fi file = dir.child(safeName);
+        Path basePath = dir.file().toPath().toAbsolutePath().normalize();
+        Path targetPath = file.file().toPath().toAbsolutePath().normalize();
+        if(!targetPath.startsWith(basePath) || targetPath.equals(basePath)){
+            Vars.ui.showErrorMessage("已拒绝越界的更新目标路径。");
+            return;
+        }
 
         final float[] progress = {0f};
         final float[] lengthMb = {0f};
@@ -359,7 +392,7 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
         dialog.setFillParent(false);
         dialog.show();
 
-        Http.get(url)
+        Http.get(trimmedUrl)
             .timeout(30000)
             .header("User-Agent", "Mindustry")
             .error(e -> Core.app.post(() -> {
@@ -370,8 +403,9 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
                 long total = res.getContentLength();
                 lengthMb[0] = total > 0 ? (total / 1024f / 1024f) : 0f;
 
-                //Skip download if same size already exists.
-                if(total > 0 && file.exists() && file.length() == total){
+                //Skip download only if cached file matches both size and expected SHA-256 (when available).
+                if(total > 0 && file.exists() && file.length() == total
+                    && (expectedSha256.isEmpty() || expectedSha256.equals(sha256File(file)))){
                     Core.app.post(() -> {
                         dialog.hide();
                         installAndRestart(mod, file);
@@ -381,17 +415,21 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
 
                 int buffer = 1024 * 1024;
                 long read = 0L;
+                String actualSha256 = "";
                 try(InputStream in = res.getResultAsStream(); OutputStream out = file.write(false, buffer)){
+                    MessageDigest md = !expectedSha256.isEmpty() ? MessageDigest.getInstance("SHA-256") : null;
                     byte[] buf = new byte[buffer];
                     int r;
                     while((r = in.read(buf)) != -1){
                         if(canceled[0]) break;
                         out.write(buf, 0, r);
+                        if(md != null) md.update(buf, 0, r);
                         read += r;
                         if(total > 0){
                             progress[0] = Math.min(1f, read / (float)total);
                         }
                     }
+                    if(md != null) actualSha256 = toHex(md.digest());
                 }catch(Throwable t){
                     try{ file.delete(); }catch(Throwable ignored){}
                     Core.app.post(() -> {
@@ -403,6 +441,24 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
 
                 if(canceled[0]){
                     try{ file.delete(); }catch(Throwable ignored){}
+                    return;
+                }
+
+                if(total > 0 && read != total){
+                    try{ file.delete(); }catch(Throwable ignored){}
+                    Core.app.post(() -> {
+                        dialog.hide();
+                        if(Vars.ui != null) Vars.ui.showErrorMessage("下载文件不完整，已取消安装。");
+                    });
+                    return;
+                }
+
+                if(!expectedSha256.isEmpty() && !expectedSha256.equals(actualSha256)){
+                    try{ file.delete(); }catch(Throwable ignored){}
+                    Core.app.post(() -> {
+                        dialog.hide();
+                        if(Vars.ui != null) Vars.ui.showErrorMessage("下载文件 SHA-256 校验失败，已拒绝安装。");
+                    });
                     return;
                 }
 
@@ -524,10 +580,11 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
                     String durl = Strings.stripColors(a.getString("browser_download_url", ""));
                     long size = a.getLong("size", -1L);
                     int dl = a.getInt("download_count", 0);
+                    String sha256 = normalizeSha256(a.getString("digest", ""));
                     if(aname == null) aname = "";
                     if(durl == null) durl = "";
                     if(!aname.isEmpty() && !durl.isEmpty()){
-                        assets.add(new AssetInfo(aname, durl, size, dl));
+                        assets.add(new AssetInfo(aname, durl, size, dl, sha256));
                     }
                 }
             }
@@ -573,6 +630,73 @@ public final class ReleaseUpdateCheck extends StandaloneUpdateCheck{
             return url.substring(mirrorPrefix.length());
         }
         return url;
+    }
+
+    static boolean isTrustedReleaseUrl(String directUrl, String expectedOwner, String expectedRepo){
+        if(directUrl == null || directUrl.isEmpty() || expectedOwner == null || expectedRepo == null) return false;
+        try{
+            URI uri = new URI(directUrl);
+            if(!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            if(uri.getUserInfo() != null || uri.getPort() != -1) return false;
+            String host = uri.getHost();
+            if(host == null || !host.equalsIgnoreCase("github.com")) return false;
+            String path = uri.getRawPath();
+            if(path == null || path.contains("..") || path.contains("\\")) return false;
+            String expectedPrefix = ("/" + expectedOwner + "/" + expectedRepo + "/releases/download/").toLowerCase(Locale.ROOT);
+            return path.toLowerCase(Locale.ROOT).startsWith(expectedPrefix);
+        }catch(Throwable t){
+            return false;
+        }
+    }
+
+    static String sanitizeAssetFileName(String rawName){
+        if(rawName == null) return "";
+        String trimmed = rawName.trim();
+        int slash = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
+        String base = slash >= 0 ? trimmed.substring(slash + 1) : trimmed;
+        if(base.isEmpty() || ".".equals(base) || "..".equals(base)) return "";
+        for(int i = 0; i < base.length(); i++){
+            char c = base.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+            if(!ok) return "";
+        }
+        return base;
+    }
+
+    static String normalizeSha256(String digest){
+        if(digest == null) return "";
+        String s = digest.trim().toLowerCase(Locale.ROOT);
+        if(s.startsWith("sha256:")) s = s.substring("sha256:".length());
+        if(s.length() != 64) return "";
+        for(int i = 0; i < s.length(); i++){
+            char c = s.charAt(i);
+            if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return "";
+        }
+        return s;
+    }
+
+    private static String sha256File(Fi file){
+        try(InputStream in = file.read()){
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[8192];
+            int r;
+            while((r = in.read(buf)) != -1){
+                md.update(buf, 0, r);
+            }
+            return toHex(md.digest());
+        }catch(Throwable t){
+            return "";
+        }
+    }
+
+    private static String toHex(byte[] bytes){
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for(byte b : bytes){
+            sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
     }
 
     private static String formatBytes(long bytes){

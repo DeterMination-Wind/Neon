@@ -18,6 +18,9 @@ import java.util.Set;
 
 final class LogicReferenceAnalyzer{
     private static final int maxValueSetSize = 12;
+    private static final int maxAnalyzedInstructions = 1000;
+    private static final int maxTrackedVariables = 128;
+    private static final long maxStateWork = 250_000L;
 
     private LogicReferenceAnalyzer(){
     }
@@ -66,7 +69,7 @@ final class LogicReferenceAnalyzer{
     }
 
     private static void collectGetBlockReferences(LogicBuild build, Seq<Instruction> instructions, LongMap<ReferenceLine> out){
-        if(instructions.isEmpty()) return;
+        if(instructions.isEmpty() || instructions.size > maxAnalyzedInstructions) return;
 
         VarState[] inStates = new VarState[instructions.size];
         boolean[] queued = new boolean[instructions.size];
@@ -76,12 +79,16 @@ final class LogicReferenceAnalyzer{
         queue.add(0);
         queued[0] = true;
 
+        long work = 0L;
         while(!queue.isEmpty()){
             int index = queue.removeFirst();
             queued[index] = false;
 
             VarState in = inStates[index];
             if(in == null) continue;
+
+            work += in.vars.size() + 1L;
+            if(work > maxStateWork) return;
 
             Instruction inst = instructions.get(index);
             if("getblock".equals(inst.opcode) && inst.tokens.length >= 5){
@@ -123,27 +130,32 @@ final class LogicReferenceAnalyzer{
     }
 
     private static VarState transfer(Instruction inst, VarState in){
-        VarState out = in.copy();
         String[] t = inst.tokens;
 
         switch(inst.opcode){
             case "set":
                 if(t.length >= 3){
+                    VarState out = in.copy();
                     out.set(t[1], resolveToken(t[2], in));
+                    return out;
                 }
-                break;
+                return in;
             case "op":
                 if(t.length >= 5){
+                    VarState out = in.copy();
                     ValueSet a = resolveToken(t[3], in);
                     ValueSet b = resolveToken(t[4], in);
                     out.set(t[2], evalOp(t[1], a, b));
+                    return out;
                 }
-                break;
+                return in;
             case "lookup":
                 if(t.length >= 3){
+                    VarState out = in.copy();
                     out.setUnknown(t[2]);
+                    return out;
                 }
-                break;
+                return in;
             case "sensor":
             case "read":
             case "getlink":
@@ -151,29 +163,33 @@ final class LogicReferenceAnalyzer{
             case "radar":
             case "packcolor":
                 if(t.length >= 2){
+                    VarState out = in.copy();
                     out.setUnknown(t[t.length - 1]);
+                    return out;
                 }
-                break;
+                return in;
             case "ulocate":
                 if(t.length >= 8){
+                    VarState out = in.copy();
                     out.setUnknown(t[5]);
                     out.setUnknown(t[6]);
                     out.setUnknown(t[7]);
                     if(t.length >= 9){
                         out.setUnknown(t[8]);
                     }
+                    return out;
                 }
-                break;
+                return in;
             case "getblock":
                 if(t.length >= 3){
+                    VarState out = in.copy();
                     out.setUnknown(t[2]);
+                    return out;
                 }
-                break;
+                return in;
             default:
-                break;
+                return in;
         }
-
-        return out;
     }
 
     private static IntSeq successors(Seq<Instruction> instructions, int index, VarState state){
@@ -457,9 +473,8 @@ final class LogicReferenceAnalyzer{
 
         VarState copy(){
             VarState out = new VarState();
-            for(Map.Entry<String, ValueSet> entry : vars.entrySet()){
-                out.vars.put(entry.getKey(), entry.getValue().copy());
-            }
+            // Share ValueSet references; mergeFrom() uses copy-on-write before mutating any entry.
+            out.vars.putAll(vars);
             return out;
         }
 
@@ -467,12 +482,18 @@ final class LogicReferenceAnalyzer{
             boolean changed = false;
             for(Map.Entry<String, ValueSet> entry : other.vars.entrySet()){
                 String key = entry.getKey();
+                ValueSet incoming = entry.getValue();
                 ValueSet existing = vars.get(key);
                 if(existing == null){
-                    vars.put(key, entry.getValue().copy());
+                    if(vars.size() >= maxTrackedVariables) continue;
+                    vars.put(key, incoming);
                     changed = true;
-                }else{
-                    changed |= existing.merge(entry.getValue());
+                }else if(existing != incoming && !existing.unknown){
+                    ValueSet merged = existing.copy();
+                    if(merged.merge(incoming)){
+                        vars.put(key, merged);
+                        changed = true;
+                    }
                 }
             }
             return changed;
@@ -480,11 +501,13 @@ final class LogicReferenceAnalyzer{
 
         void set(String key, ValueSet value){
             if(key == null || key.isEmpty()) return;
+            if(!vars.containsKey(key) && vars.size() >= maxTrackedVariables) return;
             vars.put(key, value.copy());
         }
 
         void setUnknown(String key){
             if(key == null || key.isEmpty()) return;
+            if(!vars.containsKey(key) && vars.size() >= maxTrackedVariables) return;
             vars.put(key, ValueSet.unknown());
         }
 

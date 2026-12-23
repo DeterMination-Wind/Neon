@@ -679,10 +679,11 @@ public final class WorldAnnotationModel{
                         int x1 = Integer.parseInt(xPart.substring(dash + 1));
                         int lo = Math.min(x0, x1);
                         int hi = Math.max(x0, x1);
-                        // Guard against malformed huge spans
-                        if(hi - lo <= 4096){
-                            for(int x = lo; x <= hi; x++){
-                                mark.addTile(x, y);
+                        // Guard against malformed huge spans and int wraparound at Integer.MAX_VALUE
+                        long span = (long)hi - (long)lo;
+                        if(span <= 4096L){
+                            for(int i = 0; i <= (int)span; i++){
+                                mark.addTile(lo + i, y);
                             }
                         }
                     }else{

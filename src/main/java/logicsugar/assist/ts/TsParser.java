@@ -13,7 +13,45 @@ public final class TsParser{
     private final CodeLanguage lang;
     private final java.util.Set<String> declaredHyphenIdents = new java.util.HashSet<>();
     private final java.util.Set<String> declaredSimpleIdents = new java.util.HashSet<>();
+    private static final int MAX_NEST_DEPTH = 128;
     private int pos = 0;
+    private int nestDepth = 0;
+    private boolean depthLimitReported = false;
+
+    private boolean enterDepth(int tok){
+        if(nestDepth >= MAX_NEST_DEPTH){
+            if(!depthLimitReported){
+                depthLimitReported = true;
+                int errTok = Math.min(Math.max(0, tok), Math.max(0, buf.count - 1));
+                if(buf.count > 0){
+                    errorAt(errTok, "ts.parse.too-deep", "logicsugar.ts.diag.too_deep", "Nesting too deep");
+                }
+            }
+            return false;
+        }
+        nestDepth++;
+        return true;
+    }
+
+    private void exitDepth(){
+        if(nestDepth > 0) nestDepth--;
+    }
+
+    private TsAst.MissingExpr missingAt(int tok){
+        int t = Math.min(Math.max(0, tok), Math.max(0, buf.count - 1));
+        if(buf.count == 0) return new TsAst.MissingExpr(1, 1, 2);
+        return new TsAst.MissingExpr(lineOf(t), colOf(t), endColOf(t));
+    }
+
+    private void skipExcessBlock(){
+        int balance = 1;
+        while(pos < buf.count && balance > 0){
+            int k = buf.kinds[pos];
+            if(k == TsTokenBuffer.LBRACE) balance++;
+            else if(k == TsTokenBuffer.RBRACE) balance--;
+            pos++;
+        }
+    }
 
     private TsParser(TsTokenBuffer buf, List<TsDiagnostic> diagnostics, CodeLanguage lang){
         this.buf = buf;
@@ -623,101 +661,137 @@ public final class TsParser{
     private TsAst.BlockStmt parseBlock(){
         int lb = advance(); // '{'
         TsAst.BlockStmt block = new TsAst.BlockStmt(lineOf(lb), colOf(lb), endColOf(lb));
-        while(pos < buf.count){
-            if(buf.kinds[pos] != TsTokenBuffer.COMMENT && peekKind() == TsTokenBuffer.RBRACE) break;
-            int before = pos;
-            TsAst.Stmt st = parseStatement();
-            if(st != null) block.statements.add(st);
-            if(pos == before && pos < buf.count){
-                if(buf.kinds[pos] == TsTokenBuffer.COMMENT) pos++;
-                else advance();
-            }
+        if(!enterDepth(lb)){
+            skipExcessBlock();
+            return block;
         }
-        expect(TsTokenBuffer.RBRACE, "ts.parse.expected-rbrace", "logicsugar.ts.diag.expected_token",
-            "Expected ''}'' to close block");
-        return block;
+        try{
+            while(pos < buf.count){
+                if(buf.kinds[pos] != TsTokenBuffer.COMMENT && peekKind() == TsTokenBuffer.RBRACE) break;
+                int before = pos;
+                TsAst.Stmt st = parseStatement();
+                if(st != null) block.statements.add(st);
+                if(pos == before && pos < buf.count){
+                    if(buf.kinds[pos] == TsTokenBuffer.COMMENT) pos++;
+                    else advance();
+                }
+            }
+            expect(TsTokenBuffer.RBRACE, "ts.parse.expected-rbrace", "logicsugar.ts.diag.expected_token",
+                "Expected ''}'' to close block");
+            return block;
+        }finally{
+            exitDepth();
+        }
     }
 
     // ===== Pratt Expression Parser =====
 
     private TsAst.Expr parseExpression(){
-        return parseAssignment();
+        if(!enterDepth(pos)){
+            return missingAt(pos);
+        }
+        try{
+            return parseAssignment();
+        }finally{
+            exitDepth();
+        }
     }
 
     private TsAst.Expr parseAssignment(){
-        TsAst.Expr left = parseTernary();
-        int k = peekKind();
-        if(k == TsTokenBuffer.ASSIGN || k == TsTokenBuffer.PLUS_ASSIGN || k == TsTokenBuffer.MINUS_ASSIGN
-            || k == TsTokenBuffer.STAR_ASSIGN || k == TsTokenBuffer.SLASH_ASSIGN || k == TsTokenBuffer.PERCENT_ASSIGN){
-            int op = advance();
-            TsAst.Expr right = parseAssignment();
-            return new TsAst.AssignExpr(left.line, left.column, right.endColumn, k, text(op), left, right);
+        if(!enterDepth(pos)){
+            return missingAt(pos);
         }
-        return left;
+        try{
+            TsAst.Expr left = parseTernary();
+            int k = peekKind();
+            if(k == TsTokenBuffer.ASSIGN || k == TsTokenBuffer.PLUS_ASSIGN || k == TsTokenBuffer.MINUS_ASSIGN
+                || k == TsTokenBuffer.STAR_ASSIGN || k == TsTokenBuffer.SLASH_ASSIGN || k == TsTokenBuffer.PERCENT_ASSIGN){
+                int op = advance();
+                TsAst.Expr right = parseAssignment();
+                return new TsAst.AssignExpr(left.line, left.column, right.endColumn, k, text(op), left, right);
+            }
+            return left;
+        }finally{
+            exitDepth();
+        }
     }
 
     private TsAst.Expr parseTernary(){
-        TsAst.Expr cond = parseBinary(1);
-        if(peekKind() == TsTokenBuffer.QUESTION){
-            advance();
-            TsAst.Expr thenExpr = parseExpression();
-            expect(TsTokenBuffer.COLON, "ts.parse.expected-colon", "logicsugar.ts.diag.expected_token",
-                "Expected '':'' in conditional expression");
-            TsAst.Expr elseExpr = parseTernary();
-            return new TsAst.TernaryExpr(cond.line, cond.column, elseExpr.endColumn, cond, thenExpr, elseExpr);
+        if(!enterDepth(pos)){
+            return missingAt(pos);
         }
-        if(lang == CodeLanguage.PYTHON && peekKind() == TsTokenBuffer.KEYWORD && peekText("if") && !isNewLineBefore(pos)){
-            advance(); // if
-            TsAst.Expr condExpr = parseBinary(1);
-            if(peekKind() == TsTokenBuffer.KEYWORD && peekText("else")){
+        try{
+            TsAst.Expr cond = parseBinary(1);
+            if(peekKind() == TsTokenBuffer.QUESTION){
                 advance();
+                TsAst.Expr thenExpr = parseExpression();
+                expect(TsTokenBuffer.COLON, "ts.parse.expected-colon", "logicsugar.ts.diag.expected_token",
+                    "Expected '':'' in conditional expression");
                 TsAst.Expr elseExpr = parseTernary();
-                return new TsAst.TernaryExpr(cond.line, cond.column, elseExpr.endColumn, condExpr, cond, elseExpr);
+                return new TsAst.TernaryExpr(cond.line, cond.column, elseExpr.endColumn, cond, thenExpr, elseExpr);
             }
+            if(lang == CodeLanguage.PYTHON && peekKind() == TsTokenBuffer.KEYWORD && peekText("if") && !isNewLineBefore(pos)){
+                advance(); // if
+                TsAst.Expr condExpr = parseBinary(1);
+                if(peekKind() == TsTokenBuffer.KEYWORD && peekText("else")){
+                    advance();
+                    TsAst.Expr elseExpr = parseTernary();
+                    return new TsAst.TernaryExpr(cond.line, cond.column, elseExpr.endColumn, condExpr, cond, elseExpr);
+                }
+            }
+            return cond;
+        }finally{
+            exitDepth();
         }
-        return cond;
     }
 
     private TsAst.Expr parseBinary(int minPrec){
-        TsAst.Expr left = parseUnary();
-        while(pos < buf.count){
-            // Handle TypeScript 'expr as Type'
-            if(peekKind() == TsTokenBuffer.KEYWORD && peekText("as")){
-                advance();
-                if(peekKind() == TsTokenBuffer.TYPE_KEYWORD || peekKind() == TsTokenBuffer.IDENT){
-                    int t = advance();
-                    left = new TsAst.TypeCastExpr(left.line, left.column, endColOf(t), left,
-                        new TsAst.TypeRef(lineOf(t), colOf(t), endColOf(t), text(t), false));
-                }
-                continue;
-            }
-            int opKind = peekKind();
-            int prec = precedence(opKind);
-            if(prec < minPrec) break;
-            int opTok = advance();
-            String opText = text(opTok);
-            if(lang == CodeLanguage.PYTHON && opKind == TsTokenBuffer.KEYWORD && "is".equals(opText)){
-                if(peekKind() == TsTokenBuffer.BANG && peekText("not")){
-                    advance();
-                    opKind = TsTokenBuffer.STRICT_NEQ;
-                    opText = "!==";
-                }else{
-                    opKind = TsTokenBuffer.STRICT_EQ;
-                    opText = "===";
-                }
-            }
-            int nextMin = (opKind == TsTokenBuffer.POW) ? prec : prec + 1;
-            if(isAtEnd() || (lang == CodeLanguage.PYTHON && isNewLineBefore(pos))){
-                errorAt(opTok, "ts.parse.expected-expr", "logicsugar.ts.diag.expected_expr",
-                    "Expected expression after ''{0}''", opText);
-                TsAst.Expr missing = new TsAst.MissingExpr(lineOf(opTok), endColOf(opTok), endColOf(opTok) + 1);
-                left = new TsAst.BinaryExpr(left.line, left.column, missing.endColumn, opKind, opText, left, missing);
-                break;
-            }
-            TsAst.Expr right = parseBinary(nextMin);
-            left = new TsAst.BinaryExpr(left.line, left.column, right.endColumn, opKind, opText, left, right);
+        if(!enterDepth(pos)){
+            return missingAt(pos);
         }
-        return left;
+        try{
+            TsAst.Expr left = parseUnary();
+            while(pos < buf.count){
+                // Handle TypeScript 'expr as Type'
+                if(peekKind() == TsTokenBuffer.KEYWORD && peekText("as")){
+                    advance();
+                    if(peekKind() == TsTokenBuffer.TYPE_KEYWORD || peekKind() == TsTokenBuffer.IDENT){
+                        int t = advance();
+                        left = new TsAst.TypeCastExpr(left.line, left.column, endColOf(t), left,
+                            new TsAst.TypeRef(lineOf(t), colOf(t), endColOf(t), text(t), false));
+                    }
+                    continue;
+                }
+                int opKind = peekKind();
+                int prec = precedence(opKind);
+                if(prec < minPrec) break;
+                int opTok = advance();
+                String opText = text(opTok);
+                if(lang == CodeLanguage.PYTHON && opKind == TsTokenBuffer.KEYWORD && "is".equals(opText)){
+                    if(peekKind() == TsTokenBuffer.BANG && peekText("not")){
+                        advance();
+                        opKind = TsTokenBuffer.STRICT_NEQ;
+                        opText = "!==";
+                    }else{
+                        opKind = TsTokenBuffer.STRICT_EQ;
+                        opText = "===";
+                    }
+                }
+                int nextMin = (opKind == TsTokenBuffer.POW) ? prec : prec + 1;
+                if(isAtEnd() || (lang == CodeLanguage.PYTHON && isNewLineBefore(pos))){
+                    errorAt(opTok, "ts.parse.expected-expr", "logicsugar.ts.diag.expected_expr",
+                        "Expected expression after ''{0}''", opText);
+                    TsAst.Expr missing = new TsAst.MissingExpr(lineOf(opTok), endColOf(opTok), endColOf(opTok) + 1);
+                    left = new TsAst.BinaryExpr(left.line, left.column, missing.endColumn, opKind, opText, left, missing);
+                    break;
+                }
+                TsAst.Expr right = parseBinary(nextMin);
+                left = new TsAst.BinaryExpr(left.line, left.column, right.endColumn, opKind, opText, left, right);
+            }
+            return left;
+        }finally{
+            exitDepth();
+        }
     }
 
     private boolean looksLikePythonTypedVarAfterColon(){
@@ -767,8 +841,15 @@ public final class TsParser{
         if(k == TsTokenBuffer.MINUS || k == TsTokenBuffer.PLUS || k == TsTokenBuffer.BANG
             || k == TsTokenBuffer.TILDE || k == TsTokenBuffer.PLUS_PLUS || k == TsTokenBuffer.MINUS_MINUS){
             int op = advance();
-            TsAst.Expr operand = parseUnary();
-            return new TsAst.UnaryExpr(lineOf(op), colOf(op), operand.endColumn, k, text(op), operand, false);
+            if(!enterDepth(op)){
+                return missingAt(op);
+            }
+            try{
+                TsAst.Expr operand = parseUnary();
+                return new TsAst.UnaryExpr(lineOf(op), colOf(op), operand.endColumn, k, text(op), operand, false);
+            }finally{
+                exitDepth();
+            }
         }
         return parsePostfix();
     }
@@ -902,7 +983,15 @@ public final class TsParser{
             case TsTokenBuffer.KEYWORD:
                 if(peekText("await") || peekText("co_await")){
                     int aw = advance();
-                    TsAst.Expr target = parsePostfix();
+                    if(!enterDepth(aw)){
+                        return missingAt(aw);
+                    }
+                    TsAst.Expr target;
+                    try{
+                        target = parsePostfix();
+                    }finally{
+                        exitDepth();
+                    }
                     TsAst.Expr fnRef = target;
                     if(target instanceof TsAst.CallExpr c) fnRef = c.callee;
                     List<TsAst.Expr> aArgs = new ArrayList<>();

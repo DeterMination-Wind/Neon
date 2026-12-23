@@ -9,7 +9,12 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.URL;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
@@ -122,8 +127,43 @@ public final class EmbeddingEngine implements AutoCloseable{
         System.setProperty("de.kherud.llama.tmpdir", nativeDir.getAbsolutePath());
     }
 
-    private static File defaultNativeRoot(){
-        return new File(System.getProperty("java.io.tmpdir"), "spdb-llama/" + nativeBundleVersion);
+    private static File defaultNativeRoot() throws Exception{
+        String userHome = System.getProperty("user.home");
+        if(userHome != null && !userHome.trim().isEmpty()){
+            File homeDir = new File(userHome);
+            if(homeDir.isDirectory() && homeDir.canWrite()){
+                File root = new File(new File(homeDir, ".spdb-llama"), nativeBundleVersion);
+                ensurePrivateDirectory(root);
+                return root;
+            }
+        }
+        Path tempRoot = Files.createTempDirectory("spdb-llama-" + nativeBundleVersion + "-");
+        File dir = tempRoot.toFile();
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> deleteRecursively(dir), "spdb-llama-cleanup"));
+        return dir;
+    }
+
+    private static void ensurePrivateDirectory(File dir) throws Exception{
+        Path path = dir.toPath();
+        if(!Files.exists(path)){
+            Files.createDirectories(path);
+        }
+        try{
+            Files.setPosixFilePermissions(path, PosixFilePermissions.fromString("rwx------"));
+        }catch(UnsupportedOperationException ignored){
+            // Non-POSIX filesystem (e.g., Windows)
+        }
+    }
+
+    private static void deleteRecursively(File f){
+        if(f == null || !f.exists()) return;
+        if(f.isDirectory()){
+            File[] children = f.listFiles();
+            if(children != null){
+                for(File child : children) deleteRecursively(child);
+            }
+        }
+        f.delete();
     }
 
     private static void extractBundledResource(String resourcePath, File target) throws Exception{
@@ -131,14 +171,59 @@ public final class EmbeddingEngine implements AutoCloseable{
         if(parent != null && !parent.exists() && !parent.mkdirs() && !parent.exists()){
             throw new IllegalStateException("Failed to create native library parent directory: " + parent.getAbsolutePath());
         }
-        if(target.isFile() && target.length() > 0L) return;
 
+        byte[] bundledBytes;
         try(InputStream input = openBundledResource(resourcePath)){
             if(input == null){
                 throw new IllegalStateException("Bundled native library resource missing: " + resourcePath);
             }
-            Files.copy(input, target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+            bundledBytes = readAllBytes(input);
         }
+        byte[] expectedHash = sha256(bundledBytes);
+
+        Path targetPath = target.toPath();
+        if(Files.isRegularFile(targetPath, LinkOption.NOFOLLOW_LINKS) && Files.size(targetPath) == bundledBytes.length){
+            byte[] existingHash = sha256File(targetPath);
+            if(Arrays.equals(expectedHash, existingHash)) return;
+        }
+
+        Path tmp = Files.createTempFile(parent.toPath(), target.getName() + ".", ".tmp");
+        try{
+            Files.write(tmp, bundledBytes);
+            try{
+                Files.move(tmp, targetPath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            }catch(Exception ignored){
+                Files.move(tmp, targetPath, StandardCopyOption.REPLACE_EXISTING);
+            }
+        }finally{
+            Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static byte[] readAllBytes(InputStream in) throws Exception{
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(65536);
+        byte[] buf = new byte[8192];
+        int n;
+        while((n = in.read(buf)) != -1){
+            out.write(buf, 0, n);
+        }
+        return out.toByteArray();
+    }
+
+    private static byte[] sha256(byte[] data) throws Exception{
+        return MessageDigest.getInstance("SHA-256").digest(data);
+    }
+
+    private static byte[] sha256File(Path path) throws Exception{
+        MessageDigest md = MessageDigest.getInstance("SHA-256");
+        try(InputStream in = Files.newInputStream(path)){
+            byte[] buf = new byte[8192];
+            int n;
+            while((n = in.read(buf)) != -1){
+                md.update(buf, 0, n);
+            }
+        }
+        return md.digest();
     }
 
     private static InputStream openBundledResource(String resourcePath) throws Exception{

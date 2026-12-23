@@ -22,7 +22,9 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.URI;
 import java.net.URL;
+import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -543,15 +545,30 @@ public final class MdtRecommendation{
         }
     }
 
-    /** Resolves the current release jar (through the mirrors), then fetches it. */
+    static final class ReleaseAsset{
+        final String url;
+        final String sha256;
+
+        ReleaseAsset(String url, String sha256){
+            this.url = url;
+            this.sha256 = sha256;
+        }
+    }
+
+    /** Resolves the current release jar directly from GitHub API, then fetches it with SHA-256 verification. */
     static Fi downloadJar(AtomicBoolean cancelled){
-        // Metadata first: it names the versioned asset, which keeps working even after a rename of
-        // the release jar (the asset was called MlogAssertions.jar before v0.12.0).
+        // Fetch metadata directly from GitHub API so the expected SHA-256 digest is authoritative.
+        // Mirrors are only allowed when a verified SHA-256 digest is available; otherwise fall back
+        // strictly to direct github.com over HTTPS.
         deadline = System.currentTimeMillis() + metadataBudgetMs;
-        String asset = resolveLatestAssetUrl();
+        ReleaseAsset asset = resolveLatestAssetDirect();
         deadline = System.currentTimeMillis() + downloadBudgetMs;
 
-        List<String> candidates = mirrorUrls(asset == null ? latestJarUrl : asset);
+        String assetUrl = (asset != null && isTrustedReleaseAssetUrl(asset.url)) ? asset.url : latestJarUrl;
+        String expectedSha256 = asset != null ? asset.sha256 : null;
+        List<String> candidates = expectedSha256 != null
+            ? mirrorUrls(assetUrl)
+            : java.util.Collections.singletonList(assetUrl);
 
         Fi target = Vars.tmpDirectory.child("logicsugar-mdt.jar");
         target.delete();
@@ -561,25 +578,26 @@ public final class MdtRecommendation{
             target.delete();
             progress = 0f;
             Log.info(logTag + " trying @", url);
-            if(fetch(url, target, cancelled)) return target;
+            if(fetch(url, target, expectedSha256, cancelled)) return target;
         }
         target.delete();
         return null;
     }
 
-    /** GitHub API release metadata, read through the mirror pool; null when every route fails. */
-    private static String resolveLatestAssetUrl(){
-        for(String url : mirrorUrls(latestApiUrl)){
-            if(expired()) return null;
-            String body = fetchString(url);
-            String asset = parseJarAsset(body);
-            if(asset != null) return asset;
-        }
-        return null;
+    /** GitHub API release metadata read directly from api.github.com (never from untrusted mirrors). */
+    private static ReleaseAsset resolveLatestAssetDirect(){
+        if(expired()) return null;
+        String body = fetchString(latestApiUrl);
+        return parseJarAssetInfo(body);
     }
 
-    /** Picks the release jar out of a GitHub release JSON body. */
+    /** Picks the release jar URL out of a GitHub release JSON body (trusted origin only). */
     static String parseJarAsset(String body){
+        ReleaseAsset info = parseJarAssetInfo(body);
+        return info == null ? null : info.url;
+    }
+
+    static ReleaseAsset parseJarAssetInfo(String body){
         if(body == null || body.isEmpty()) return null;
         try{
             Jval root = Jval.read(body);
@@ -587,18 +605,51 @@ public final class MdtRecommendation{
             Jval assets = root.get("assets");
             if(assets == null || !assets.isArray()) return null;
 
-            String fallback = null;
+            ReleaseAsset fallback = null;
             for(Jval asset : assets.asArray()){
                 String name = asset.getString("name", "");
                 String url = asset.getString("browser_download_url", null);
-                if(url == null || !name.endsWith(".jar")) continue;
-                if(name.equalsIgnoreCase("MlogDevTools.jar")) return url;
-                if(fallback == null) fallback = url;
+                if(url == null || !name.endsWith(".jar") || !isTrustedReleaseAssetUrl(url)) continue;
+                String sha256 = normalizeSha256Digest(asset.getString("digest", null));
+                ReleaseAsset candidate = new ReleaseAsset(url, sha256);
+                if(name.equalsIgnoreCase("MlogDevTools.jar")) return candidate;
+                if(fallback == null) fallback = candidate;
             }
             return fallback;
         }catch(Throwable t){
             return null;
         }
+    }
+
+    static boolean isTrustedReleaseAssetUrl(String url){
+        if(url == null || url.isEmpty()) return false;
+        try{
+            URI uri = new URI(url.trim());
+            if(!"https".equalsIgnoreCase(uri.getScheme())) return false;
+            if(uri.getUserInfo() != null || uri.getPort() != -1) return false;
+            String host = uri.getHost();
+            if(host == null || !host.equalsIgnoreCase("github.com")) return false;
+            String path = uri.getRawPath();
+            if(path == null || path.contains("..") || path.contains("\\")) return false;
+            String lowerPath = path.toLowerCase(Locale.ROOT);
+            String expectedDownload = ("/" + repo + "/releases/download/").toLowerCase(Locale.ROOT);
+            String expectedLatest = ("/" + repo + "/releases/latest/download/").toLowerCase(Locale.ROOT);
+            return lowerPath.startsWith(expectedDownload) || lowerPath.startsWith(expectedLatest);
+        }catch(Throwable t){
+            return false;
+        }
+    }
+
+    static String normalizeSha256Digest(String digest){
+        if(digest == null) return null;
+        String s = digest.trim().toLowerCase(Locale.ROOT);
+        if(s.startsWith("sha256:")) s = s.substring("sha256:".length());
+        if(s.length() != 64) return null;
+        for(int i = 0; i < s.length(); i++){
+            char c = s.charAt(i);
+            if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
+        }
+        return s;
     }
 
     /** Mirror-prefixed copies of a GitHub URL, with the direct origin as the last route. */
@@ -615,11 +666,11 @@ public final class MdtRecommendation{
         return url.endsWith("/") ? url.substring(0, url.length() - 1) : url;
     }
 
-    /** One download attempt. Returns false for an unreachable mirror, a bad status or a truncated file. */
-    static boolean fetch(String url, Fi target, AtomicBoolean cancelled){
+    /** One download attempt. Returns false for an unreachable mirror, a bad status, a truncated file, or digest mismatch. */
+    static boolean fetch(String url, Fi target, String expectedSha256, AtomicBoolean cancelled){
         HttpURLConnection connection = null;
         try{
-            connection = open(url, connectTimeout, readTimeout);
+            connection = openFollowingHttpsRedirects(url, connectTimeout, readTimeout);
             int code = connection.getResponseCode();
             if(code != 200){
                 Log.info(logTag + " HTTP @ from @", code, url);
@@ -630,12 +681,14 @@ public final class MdtRecommendation{
             // the int overflow point, so the int accessor is the portable one here.
             long total = connection.getContentLength();
             long read = 0;
+            MessageDigest sha256 = expectedSha256 != null ? MessageDigest.getInstance("SHA-256") : null;
             try(InputStream in = connection.getInputStream(); OutputStream out = target.write(false)){
                 byte[] buffer = new byte[8192];
                 int length;
                 while((length = in.read(buffer)) >= 0){
                     if(cancelled.get() || expired()) return false;
                     out.write(buffer, 0, length);
+                    if(sha256 != null) sha256.update(buffer, 0, length);
                     read += length;
                     if(total > 0) progress = Math.min(0.99f, read / (float)total);
                 }
@@ -646,6 +699,14 @@ public final class MdtRecommendation{
             if(total > 0 && read != total){
                 Log.info(logTag + " @ returned @ of @ bytes; trying the next route", url, read, total);
                 return false;
+            }
+
+            if(sha256 != null){
+                String actual = toHex(sha256.digest());
+                if(!expectedSha256.equals(actual)){
+                    Log.warn(logTag + " SHA-256 mismatch from @ (expected @, got @); rejecting.", url, expectedSha256, actual);
+                    return false;
+                }
             }
 
             if(!looksLikeZip(target)){
@@ -660,6 +721,15 @@ public final class MdtRecommendation{
         }finally{
             if(connection != null) connection.disconnect();
         }
+    }
+
+    private static String toHex(byte[] bytes){
+        StringBuilder sb = new StringBuilder(bytes.length * 2);
+        for(byte b : bytes){
+            sb.append(Character.forDigit((b >>> 4) & 0xF, 16));
+            sb.append(Character.forDigit(b & 0xF, 16));
+        }
+        return sb.toString();
     }
 
     /** First four bytes of the jar: proxy error pages are HTML, and readMeta() would reject them too late to retry. */
@@ -697,15 +767,42 @@ public final class MdtRecommendation{
     }
 
     private static HttpURLConnection open(String url, int connect, int read) throws Exception{
-        HttpURLConnection connection = (HttpURLConnection)new URL(url).openConnection();
+        URI uri = new URI(url);
+        if(!"https".equalsIgnoreCase(uri.getScheme())){
+            throw new IllegalArgumentException("Refusing non-HTTPS URL: " + url);
+        }
+        HttpURLConnection connection = (HttpURLConnection)uri.toURL().openConnection();
         connection.setConnectTimeout(connect);
         connection.setReadTimeout(read);
-        connection.setInstanceFollowRedirects(true);
+        connection.setInstanceFollowRedirects(false);
         connection.setRequestProperty("User-Agent", "LogicSugar-MDT");
         connection.setRequestProperty("Accept", "application/octet-stream, application/json, */*");
         // Progress is byte-based; a gzip body would make Content-Length lie about it.
         connection.setRequestProperty("Accept-Encoding", "identity");
         return connection;
+    }
+
+    private static HttpURLConnection openFollowingHttpsRedirects(String url, int connect, int read) throws Exception{
+        String current = url;
+        for(int hops = 0; hops < 5; hops++){
+            HttpURLConnection conn = open(current, connect, read);
+            int code = conn.getResponseCode();
+            if(code == 301 || code == 302 || code == 303 || code == 307 || code == 308){
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if(loc == null || loc.isEmpty()){
+                    throw new IllegalStateException("Redirect without Location header");
+                }
+                URI resolved = new URI(current).resolve(loc);
+                if(!"https".equalsIgnoreCase(resolved.getScheme())){
+                    throw new IllegalArgumentException("Refusing redirect to non-HTTPS URL: " + resolved);
+                }
+                current = resolved.toString();
+                continue;
+            }
+            return conn;
+        }
+        throw new IllegalStateException("Too many redirects for " + url);
     }
 
     private static String fetchString(String url){

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "generatedAtUtc": "2026-12-23T14:54:57Z",
+  "generatedAtUtc": "2026-12-26T12:54:07Z",
   "mods": {
     "pgmm": {
       "sourceKind": "git",
@@ -290,16 +290,16 @@
     },
     "ls": {
       "sourceKind": "git",
-      "syncedHead": "0ddbc2b14a262597a7f43dfe517353dff3b9c1c6",
-      "workspaceHeadAtSync": "0ddbc2b14a262597a7f43dfe517353dff3b9c1c6",
+      "syncedHead": "0284e8eb61cd222ef1c81eb814d3600cb5d92b8a",
+      "workspaceHeadAtSync": "0284e8eb61cd222ef1c81eb814d3600cb5d92b8a",
       "workspaceDirtyAtSync": false,
       "upstreamRef": "origin/main",
-      "upstreamHeadAtSync": "8e13e80e8204cd11bf8e17a332d096c8035fba09",
-      "aheadOfUpstreamAtSync": 2,
+      "upstreamHeadAtSync": "6ddf9844647db6cd29668ea2c94b4e2790588c57",
+      "aheadOfUpstreamAtSync": 7,
       "behindUpstreamAtSync": 0,
       "repoUrl": null,
       "branch": null,
-      "localPath": "/working_dir/c_215c11136c2848c0/repos/LogicSugar"
+      "localPath": "C:\\Users\\华硕\\Documents\\codex\\LogicSugar"
     },
     "la": {
       "sourceKind": "git",

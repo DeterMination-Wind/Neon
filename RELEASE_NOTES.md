@@ -4,22 +4,34 @@
 
 ## 中文
 
+### 本次新增
+
+- **内置 LogicSugar 升级到 v6.6.0**
+- **代码视图新增 `iterlinks()` 语法糖，支持遍历处理器链接并用同行 `if` 或 `where` 过滤**
+
+### 本次改动
+
+- **积木选板中高级流程控制与单位控制默认顺序重新整理，额外单位控制积木改用单位控制配色**
+
 ### 本次修复
 
-- **内置 LogicSugar 升级到 v6.4.10**
-- **修复 `if` 等表达式处理带 `-` 连字符变量时错误将反引号 `` `` `` 编入产物变量名导致变成新变量的问题**
-- **修复逻辑编辑菜单中的“重新运行”点击无反应、未重新加载处理器的问题**
-- **单位池操作积木切换操作类型改为列表弹窗选择（与“控制单位”语句一致）**
-- **优化移动端积木输入框“确定”按钮尺寸与底部边距，点击按钮下方不再误判为取消**
-- **在变量面板中显示单位池槽位变量（`__ls_up_<池名>_<编号>`），方便调试查看实时单位池状态（内部临时变量仍保持隐藏）**
+- **库函数返回表达式与嵌套实参中的调用不再遗漏函数体，内联编译也不再误报源码载体缺失**
+- **代码视图不再吞掉以 `type` 开头的变量语句，并提示不要把 `.type` 与字符串比较**
+- **源码载体分片超过指令上限时改为拒绝保存并保留草稿，不再静默丢失源码**
 
 ## English
 
+### Added
+
+- **Bundled LogicSugar is updated to v6.6.0**
+- **Code View adds `iterlinks()` syntax to iterate processor links, with inline `if` or `where` filtering**
+
+### Changed
+
+- **The default palette order for Advanced Flow Control and Unit Control has been reorganized, and the extra unit-control cards now use the Unit Control colour**
+
 ### Fixed
 
-- **Bundled LogicSugar is updated to v6.4.10**
-- **Fixed hyphenated variable names in `if`/expression conditions leaking backticks (`` `a-b` ``) into compiled mlog variable names**
-- **Fixed the Edit menu's "Restart" button doing nothing when the logic code was unchanged**
-- **Changed UnitPool operation block selector from cycling to a popup list picker (matching Unit Control)**
-- **Enlarged mobile block-field dialog's Apply button and ignored accidental taps below the sheet so slips under Apply never cancel**
-- **Exposed UnitPool slot variables (`__ls_up_<pool>_<index>`) in variable viewers for live pool debugging while keeping internal scratch variables hidden**
+- **Calls inside library return expressions and nested arguments no longer omit function bodies, and inline compilation no longer falsely reports a missing carrier**
+- **Code View no longer swallows variable statements starting with `type` and warns against comparing `.type` with a string**
+- **Source carriers whose shards exceed the instruction limit now refuse the save and keep the draft instead of silently dropping the source**

@@ -102,7 +102,8 @@ def regressionTests = [
     neonArchitectureRulesTest: 'bektools.NeonArchitectureRulesTest',
     blockEditorPropertyTest: 'logicsugar.assist.autocomplete.BlockEditorPropertyTest',
     standaloneUpdateCheckTest: 'bektools.update.StandaloneUpdateCheckTest',
-    neonFeedbackTest: 'bektools.NeonFeedbackTest'
+    neonFeedbackTest: 'bektools.NeonFeedbackTest',
+    neonTelemetryTest: 'bektools.NeonTelemetryTest'
 ]
 
 regressionTests.each{ taskName, entryPoint ->
@@ -127,6 +128,10 @@ tasks.named("neonFeedbackTest"){
     args(projectDir.absolutePath)
 }
 
+tasks.named("neonTelemetryTest"){
+    args(projectDir.absolutePath)
+}
+
 tasks.register("repoRulesCheck", Exec){
     group = "verification"
     description = "Checks mod descriptors, bundle key parity, dev-identity guard, and Markdown prose conventions."
@@ -145,6 +150,7 @@ tasks.named("test").configure{
     dependsOn tasks.named("blockEditorPropertyTest")
     dependsOn tasks.named("standaloneUpdateCheckTest")
     dependsOn tasks.named("neonFeedbackTest")
+    dependsOn tasks.named("neonTelemetryTest")
     dependsOn tasks.named("repoRulesCheck")
 }
 

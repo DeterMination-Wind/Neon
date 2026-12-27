@@ -1,11 +1,11 @@
 package bektools;
 
+import arc.ApplicationListener;
 import arc.Core;
 import arc.Events;
 import arc.func.Cons;
 import arc.util.Log;
 import arc.util.Strings;
-import arc.util.Time;
 import mindustry.Vars;
 import mindustry.core.Version;
 import mindustry.game.EventType;
@@ -21,48 +21,90 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /**
- * Reports a pseudonymous end-of-session usage event (bundled-module availability snapshot) to
- * PostHog. Player UUIDs are hashed locally; the raw identifier is never uploaded or persisted.
+ * Reports anonymous usage telemetry to PostHog: a per-local-day presence event and wall-clock
+ * active-play minutes (with a bundled-module availability snapshot). Player UUIDs are hashed
+ * locally; the raw identifier is never uploaded or persisted.
+ *
+ * <p>Presence ({@code mod_daily_active}) is emitted once per player per local day as soon as
+ * active play starts and is retried until accepted, so DAU no longer depends on whether the
+ * player exits cleanly or an exit-time upload succeeds. Duration ({@code mod_session_end}) is
+ * accumulated in wall-clock time while the game is actively playing (not paused, not in the
+ * editor), bucketed per local day and flushed periodically plus on pause/dispose/shutdown.
+ * Failed uploads remain persisted per day with their original timestamps and are retried on the
+ * next launch.</p>
  */
 final class PostHogUsageReporter{
     static final String keyTelemetryEnabled = "neon-telemetry-enabled";
+    static final String eventName = "mod_session_end";
+    static final String eventDailyActive = "mod_daily_active";
+    static final String eventFeedback = "mod_feedback";
+    /** Bumped whenever the meaning/unit of a property changes; PostHog queries key on this. */
+    static final int telemetryVersion = 2;
 
     private static final String logTag = "[Neon/PostHog]";
     private static final String apiKey = "phc_ry3vePCjmUFcy9oQ765tTDA2FagUXVrMcw3DWPsVCkn9";
     private static final String endpoint = "https://us.i.posthog.com/i/v0/e/";
-    private static final String eventName = "mod_session_end";
-    static final String eventFeedback = "mod_feedback";
     private static final String feedbackUserAgent = "Neon-PostHog";
     private static final int feedbackHttpTimeoutMs = 2500;
 
-    private static final String keyPendingMinutes = "bek-posthog-pending-minutes";
-    private static final String keyStablePlayerId = "bek-posthog-stable-player-id";
+    static final String keyPendingActive = "bek-posthog-pending-active.v2";
+    static final String keyPendingUsage = "bek-posthog-pending-usage.v2";
+    static final String keyReportedDates = "bek-posthog-reported-active-dates.v2";
+    static final String keyStablePlayerId = "bek-posthog-stable-player-id";
     private static final String keyFeedbackPlayerId = "bek-posthog-feedback-id";
     /** Prefix marking a distinct id that is already a local SHA-256 digest. */
-    private static final String hashedIdPrefix = "sha256:";
-    private static final int minFlushMinutes = 2;
-    private static final int disposeHttpTimeoutMs = 1200;
-    private static final int shutdownHttpTimeoutMs = 1500;
+    static final String hashedIdPrefix = "sha256:";
+
+    static final int checkpointSeconds = 30;
+    static final int uploadIntervalSeconds = 15 * 60;
+    static final int retryPendingMillis = 60 * 1000;
+    static final long maxTickGapNanos = 5_000_000_000L;
+    static final int maxReportedDates = 16;
+    static final long maxPendingSeconds = 2L * 24L * 3600L;
+    static final int uploadRequestTimeoutMs = 1200;
+    static final long exitFlushBudgetMs = 1300L;
+    static final long mobilePauseFlushBudgetMs = 1000L;
 
     private final Class<? extends Mod> modType;
     private final Supplier<Map<String, Boolean>> submodStateSupplier;
 
+    private final Object stateLock = new Object();
     private boolean installed;
-    private final AtomicBoolean flushed = new AtomicBoolean(false);
-    private double inGameSeconds;
-    private Thread shutdownHook;
-    private PlayerIdResolution cachedIdResolution;
+    private ExecutorService uploadExecutor;
+    private volatile UploadTask lastTask;
+    private volatile long lastUploadAttemptMillis;
+    private volatile PlayerIdResolution cachedIdResolution;
+
+    // Main-thread timing state, also guarded by stateLock when snapshots/persists are built.
+    private long lastTickNanos;
+    private long activeNanos;
+    private long activeSinceUploadNanos;
+    private String activeDate = "";
+    private String activeTimestamp = "";
+    private long lastDateCheckMillis;
+
+    // Persistent state: pending retries plus presence de-duplication per local day.
+    private final Map<String, String> pendingActive = new LinkedHashMap<>();
+    private final Map<String, UsageEntry> pendingUsage = new LinkedHashMap<>();
+    private final LinkedHashSet<String> reportedDates = new LinkedHashSet<>();
+    private final LinkedHashSet<String> inFlightActive = new LinkedHashSet<>();
 
     PostHogUsageReporter(Class<? extends Mod> modType){
         this(modType, Collections::emptyMap);
@@ -82,72 +124,395 @@ final class PostHogUsageReporter{
         installed = true;
 
         Core.settings.defaults(keyTelemetryEnabled, true);
-        Core.settings.defaults(keyPendingMinutes, 0);
         Core.settings.defaults(keyStablePlayerId, "");
+        Core.settings.defaults(keyPendingActive, "");
+        Core.settings.defaults(keyPendingUsage, "");
+        Core.settings.defaults(keyReportedDates, "");
         if(!isTelemetryEnabled()){
             Log.info(logTag + " disabled by " + keyTelemetryEnabled + "=false; skipping telemetry and shutdown hook.");
             return;
         }
-        Log.info(logTag + " initialized. thresholdMinutes=" + minFlushMinutes + ", pendingMinutes=" + Math.max(0, Core.settings.getInt(keyPendingMinutes, 0)));
+        synchronized(stateLock){
+            loadStateLocked();
+        }
+
+        uploadExecutor = Executors.newSingleThreadExecutor(r -> {
+            Thread thread = new Thread(r, "neon-posthog-upload");
+            thread.setDaemon(true);
+            return thread;
+        });
         Events.run(EventType.Trigger.update, this::onUpdate);
-        Events.on(EventType.DisposeEvent.class, e -> flush("dispose-event", true));
+        Events.on(EventType.DisposeEvent.class, e -> flushSync("dispose-event", exitFlushBudgetMs));
+        ApplicationListener lifecycle = new ApplicationListener(){
+            // Android desugars ApplicationListener default methods to abstract; override them explicitly.
+            @Override public void init(){}
+            @Override public void resize(int width, int height){}
+            @Override public void update(){}
+            @Override public void dispose(){}
+            @Override public void exit(){}
+            @Override public void fileDropped(arc.files.Fi file){}
+
+            @Override
+            public void pause(){
+                onAppPause();
+            }
+
+            @Override
+            public void resume(){
+                onAppResume();
+            }
+        };
+        try{
+            Core.app.addListener(lifecycle);
+        }catch(Throwable t){
+            Log.warn(logTag + " failed to install lifecycle listener", t);
+        }
         installShutdownHook();
 
         cachedIdResolution = resolvePlayerId();
-        Log.info(logTag + " player id pre-cached. source=" + cachedIdResolution.source + ", distinct_id=" + cachedIdResolution.playerId);
+        boolean hasPending;
+        int activeCount;
+        int usageCount;
+        synchronized(stateLock){
+            hasPending = hasUploadablePendingLocked();
+            activeCount = pendingActive.size();
+            usageCount = pendingUsage.size();
+        }
+        Log.info(logTag + " initialized. pendingActiveDays=" + activeCount + ", pendingUsageDays=" + usageCount
+            + ", player_id_source=" + cachedIdResolution.source);
+        if(hasPending) scheduleAsyncUpload();
+    }
+
+    private static boolean isActivePlay(){
+        return Vars.state != null && Vars.state.isPlaying() && !Vars.state.isEditor();
     }
 
     private void onUpdate(){
-        if(flushed.get() || !isTelemetryEnabled()) return;
-        if(Vars.state != null && Vars.state.isGame()){
-            inGameSeconds += Time.delta / 60.0;
+        if(!installed || !isTelemetryEnabled()) return;
+        long nano = System.nanoTime();
+        long millis = System.currentTimeMillis();
+        boolean active = isActivePlay();
+        boolean schedule = false;
+        boolean persist = false;
+
+        synchronized(stateLock){
+            if(active){
+                if(lastTickNanos == 0L){
+                    lastTickNanos = nano;
+                }else{
+                    long delta = nano - lastTickNanos;
+                    lastTickNanos = nano;
+                    long counted = countableDeltaNanos(delta, maxTickGapNanos);
+                    if(counted > 0L){
+                        activeNanos += counted;
+                        activeSinceUploadNanos += counted;
+                    }
+                }
+
+                if(activeDate.isEmpty() || millis - lastDateCheckMillis >= 1000L){
+                    lastDateCheckMillis = millis;
+                    String today = localDate(millis, TimeZone.getDefault());
+                    if(!today.equals(activeDate)){
+                        rollActiveLocked();
+                        activeDate = today;
+                        activeTimestamp = utcTimestamp(millis);
+                        if(recordPresenceLocked(today, activeTimestamp)){
+                            persist = true;
+                            schedule = true;
+                        }
+                    }
+                }
+
+                if(activeNanos >= checkpointSeconds * 1_000_000_000L){
+                    rollActiveLocked();
+                    persist = true;
+                }
+                if(activeSinceUploadNanos >= uploadIntervalSeconds * 1_000_000_000L){
+                    rollActiveLocked();
+                    activeSinceUploadNanos = 0L;
+                    persist = true;
+                    schedule = true;
+                }
+                if(!schedule && hasUploadablePendingLocked()
+                    && millis - lastUploadAttemptMillis >= retryPendingMillis){
+                    schedule = true;
+                }
+            }else if(lastTickNanos != 0L || activeNanos > 0L){
+                lastTickNanos = 0L;
+                rollActiveLocked();
+                activeSinceUploadNanos = 0L;
+                persist = true;
+                if(hasUploadablePendingLocked()) schedule = true;
+            }
+
+            if(persist) persistStateLocked();
+        }
+
+        if(schedule) scheduleAsyncUpload();
+    }
+
+    /** Caller must hold {@link #stateLock}. */
+    private void rollActiveLocked(){
+        if(activeNanos <= 0L || activeDate.isEmpty()) return;
+        long seconds = activeNanos / 1_000_000_000L;
+        if(seconds <= 0L) return;
+        activeNanos -= seconds * 1_000_000_000L;
+        UsageEntry entry = pendingUsage.get(activeDate);
+        if(entry == null){
+            entry = new UsageEntry(activeTimestamp, 0L);
+            pendingUsage.put(activeDate, entry);
+        }
+        entry.seconds = Math.min(maxPendingSeconds, saturatedAdd(entry.seconds, seconds));
+    }
+
+    /** Caller must hold {@link #stateLock}. Returns true when a new day was recorded. */
+    private boolean recordPresenceLocked(String date, String timestamp){
+        if(!validDate(date) || reportedDates.contains(date)) return false;
+        reportedDates.add(date);
+        while(reportedDates.size() > maxReportedDates){
+            String oldest = reportedDates.iterator().next();
+            reportedDates.remove(oldest);
+        }
+        pendingActive.put(date, timestamp);
+        return true;
+    }
+
+    /** Caller must hold {@link #stateLock}. */
+    private boolean hasUploadablePendingLocked(){
+        for(String date : pendingActive.keySet()){
+            if(!inFlightActive.contains(date)) return true;
+        }
+        for(UsageEntry entry : pendingUsage.values()){
+            if(entry.seconds - entry.inFlightSeconds >= 60L) return true;
+        }
+        return false;
+    }
+
+    /** Caller must hold {@link #stateLock}. */
+    private void loadStateLocked(){
+        pendingActive.clear();
+        pendingActive.putAll(decodePendingActive(Core.settings.getString(keyPendingActive, "")));
+        pendingUsage.clear();
+        pendingUsage.putAll(decodePendingUsage(Core.settings.getString(keyPendingUsage, "")));
+        reportedDates.clear();
+        reportedDates.addAll(decodeReportedDates(Core.settings.getString(keyReportedDates, "")));
+        while(reportedDates.size() > maxReportedDates){
+            String oldest = reportedDates.iterator().next();
+            reportedDates.remove(oldest);
         }
     }
 
-    private void flush(String source, boolean asyncUpload){
-        if(Vars.headless || !isTelemetryEnabled()) return;
-        if(!flushed.compareAndSet(false, true)) return;
-
-        int sessionMinutes = Math.max(0, (int)(inGameSeconds / 60.0));
-        int pendingMinutes = Math.max(0, Core.settings.getInt(keyPendingMinutes, 0));
-        int nextPending = pendingMinutes + sessionMinutes;
-        Log.info(logTag + " flush start. source=" + source + ", sessionMinutes=" + sessionMinutes + ", pendingBefore=" + pendingMinutes + ", pendingAfter=" + nextPending);
-
-        // Persist first so short sessions, early JVM exit, and failed requests roll into next launch.
-        persistPendingMinutes(nextPending);
-        if(nextPending < minFlushMinutes){
-            Log.info(logTag + " skip upload: pendingAfter=" + nextPending + " < threshold=" + minFlushMinutes);
-            return;
+    /** Caller must hold {@link #stateLock}. */
+    private void persistStateLocked(){
+        if(Core.settings == null) return;
+        Core.settings.put(keyPendingActive, encodePendingActive(pendingActive));
+        Core.settings.put(keyPendingUsage, encodePendingUsage(pendingUsage));
+        Core.settings.put(keyReportedDates, encodeReportedDates(reportedDates));
+        try{
+            Core.settings.forceSave();
+        }catch(Throwable t){
+            Log.warn(logTag + " forceSave failed", t);
         }
+    }
 
-        ModMeta meta = resolveModMeta();
-        String gameVersion = normalize(Version.buildString(), "unknown");
+    private void onAppPause(){
+        if(!installed || !isTelemetryEnabled()) return;
+        try{
+            if(Vars.mobile){
+                flushSync("app-pause", mobilePauseFlushBudgetMs);
+                return;
+            }
+            boolean schedule;
+            synchronized(stateLock){
+                lastTickNanos = 0L;
+                rollActiveLocked();
+                activeSinceUploadNanos = 0L;
+                persistStateLocked();
+                schedule = hasUploadablePendingLocked();
+            }
+            if(schedule) scheduleAsyncUpload();
+        }catch(Throwable t){
+            Log.warn(logTag + " pause flush exception", t);
+        }
+    }
+
+    private void onAppResume(){
+        if(!installed || !isTelemetryEnabled()) return;
+        boolean schedule;
+        synchronized(stateLock){
+            lastTickNanos = 0L;
+            schedule = hasUploadablePendingLocked();
+        }
+        if(schedule) scheduleAsyncUpload();
+    }
+
+    /** Roll, persist and wait up to {@code budgetMs} for pending events to be accepted. */
+    private void flushSync(String source, long budgetMs){
+        if(!installed || Vars.headless || !isTelemetryEnabled()) return;
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(0L, budgetMs));
+        int activeCount;
+        int usageCount;
+        synchronized(stateLock){
+            lastTickNanos = 0L;
+            rollActiveLocked();
+            activeSinceUploadNanos = 0L;
+            persistStateLocked();
+            activeCount = pendingActive.size();
+            usageCount = pendingUsage.size();
+        }
+        Log.info(logTag + " flush start. source=" + source + ", pendingActiveDays=" + activeCount
+            + ", pendingUsageDays=" + usageCount + ", budgetMs=" + budgetMs);
+        drainWithin(deadline);
+    }
+
+    /** Caller is on a non-render thread (or gave up rendering for shutdown); waits within deadline. */
+    private void drainWithin(long deadlineNanos){
+        for(int round = 0; round < 3; round++){
+            UploadTask task;
+            boolean submittedNew = false;
+            synchronized(stateLock){
+                List<Upload> batch = buildUploadsLocked();
+                if(!batch.isEmpty()){
+                    task = new UploadTask(batch);
+                    lastTask = task;
+                    lastUploadAttemptMillis = System.currentTimeMillis();
+                    submittedNew = true;
+                }else{
+                    task = lastTask;
+                    if(task == null) return;
+                    if(task.done.getCount() == 0L && task.allOk) return;
+                }
+            }
+
+            if(submittedNew){
+                ExecutorService executor = uploadExecutor;
+                if(executor == null || executor.isShutdown()){
+                    task.releaseAll();
+                    return;
+                }
+                try{
+                    executor.execute(task);
+                }catch(Throwable t){
+                    task.releaseAll();
+                    Log.warn(logTag + " failed to schedule flush upload", t);
+                    return;
+                }
+            }
+
+            long remaining = deadlineNanos - System.nanoTime();
+            if(remaining <= 0L) return;
+            try{
+                if(!task.done.await(remaining, TimeUnit.NANOSECONDS)) return;
+            }catch(InterruptedException e){
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if(!task.allOk) return;
+        }
+    }
+
+    private void scheduleAsyncUpload(){
+        if(!installed || Vars.headless || !isTelemetryEnabled()) return;
+        ExecutorService executor = uploadExecutor;
+        if(executor == null || executor.isShutdown()) return;
+
+        UploadTask task = null;
+        synchronized(stateLock){
+            List<Upload> batch = buildUploadsLocked();
+            if(!batch.isEmpty()){
+                task = new UploadTask(batch);
+                lastTask = task;
+                lastUploadAttemptMillis = System.currentTimeMillis();
+            }
+        }
+        if(task == null) return;
+        try{
+            executor.execute(task);
+        }catch(Throwable t){
+            task.releaseAll();
+            Log.warn(logTag + " failed to schedule upload", t);
+        }
+    }
+
+    /** Caller must hold {@link #stateLock}. Builds payloads on the calling thread so the worker never touches game state. */
+    private List<Upload> buildUploadsLocked(){
+        List<Upload> uploads = new ArrayList<>();
+        if(pendingActive.isEmpty() && pendingUsage.isEmpty()) return uploads;
+
         PlayerIdResolution idResolution = cachedIdResolution != null ? cachedIdResolution : new PlayerIdResolution("", "none");
         String distinctId = normalize(idResolution.playerId, "unknown");
-        String timestamp = utcTimestamp();
-        Map<String, Boolean> submods = resolveSubmodStates();
-        Log.info(logTag + " send prepared. distinct_id=" + distinctId + ", player_id=" + distinctId + ", player_id_source=" + idResolution.source + ", game_version=" + gameVersion + ", mod_version=" + meta.modVersion + ", usage_minutes=" + nextPending);
+        String gameVersion = normalize(Version.buildString(), "unknown");
+        String modVersion = resolveModMeta().modVersion;
+        String locale = localeName();
+        String platform = platformName();
 
-        int timeoutMs = asyncUpload ? disposeHttpTimeoutMs : shutdownHttpTimeoutMs;
-        Runnable uploadTask = () -> {
-            if(sendUsage(distinctId, gameVersion, meta.modVersion, nextPending, timestamp, submods, timeoutMs)){
-                persistPendingMinutes(0);
-                Log.info(logTag + " upload success. pending reset to 0.");
+        for(Map.Entry<String, String> entry : pendingActive.entrySet()){
+            String date = entry.getKey();
+            String timestamp = entry.getValue();
+            if(inFlightActive.contains(date)) continue;
+            inFlightActive.add(date);
+            uploads.add(Upload.active(date, timestamp, dailyActivePayload(distinctId, gameVersion, modVersion,
+                timestamp, date, locale, platform)));
+        }
+
+        if(!pendingUsage.isEmpty()){
+            Map<String, Boolean> submods = resolveSubmodStates();
+            for(Map.Entry<String, UsageEntry> entry : pendingUsage.entrySet()){
+                String date = entry.getKey();
+                UsageEntry usage = entry.getValue();
+                long available = usage.seconds - usage.inFlightSeconds;
+                long minutes = available / 60L;
+                if(minutes <= 0L) continue;
+                long sentSeconds = minutes * 60L;
+                usage.inFlightSeconds += sentSeconds;
+                uploads.add(Upload.usage(date, sentSeconds, usagePayload(distinctId, gameVersion, modVersion,
+                    minutes, usage.timestamp, date, submods)));
+            }
+        }
+        return uploads;
+    }
+
+    private void markUploadSuccess(Upload upload){
+        boolean changed = false;
+        synchronized(stateLock){
+            if(upload.kind == Upload.KIND_ACTIVE){
+                inFlightActive.remove(upload.key);
+                if(upload.timestamp.equals(pendingActive.get(upload.key))){
+                    pendingActive.remove(upload.key);
+                    changed = true;
+                }
             }else{
-                Log.warn(logTag + " upload failed. keep pendingMinutes=" + nextPending + " for next run.");
+                UsageEntry entry = pendingUsage.get(upload.key);
+                if(entry != null){
+                    entry.seconds = Math.max(0L, entry.seconds - upload.sentSeconds);
+                    entry.inFlightSeconds = Math.max(0L, entry.inFlightSeconds - upload.sentSeconds);
+                    if(entry.seconds <= 0L) pendingUsage.remove(upload.key);
+                    changed = true;
+                }
             }
-        };
-
-        if(asyncUpload){
-            Thread uploader = new Thread(uploadTask, "neon-posthog-dispose-upload");
-            uploader.setDaemon(true);
-            try{
-                uploader.start();
-            }catch(Throwable t){
-                Log.warn(logTag + " failed to start async upload thread; keeping pendingMinutes=" + nextPending, t);
-            }
+            if(changed) persistStateLocked();
+        }
+        if(upload.kind == Upload.KIND_ACTIVE){
+            Log.info(logTag + " uploaded daily_active date=" + upload.key);
         }else{
-            uploadTask.run();
+            Log.info(logTag + " uploaded usage date=" + upload.key + ", minutes=" + (upload.sentSeconds / 60L));
+        }
+    }
+
+    private void releaseInFlight(List<Upload> uploads, int fromIndex){
+        if(uploads == null || fromIndex >= uploads.size()) return;
+        synchronized(stateLock){
+            for(int i = fromIndex; i < uploads.size(); i++){
+                Upload upload = uploads.get(i);
+                if(upload.kind == Upload.KIND_ACTIVE){
+                    inFlightActive.remove(upload.key);
+                }else{
+                    UsageEntry entry = pendingUsage.get(upload.key);
+                    if(entry != null){
+                        entry.inFlightSeconds = Math.max(0L, entry.inFlightSeconds - upload.sentSeconds);
+                    }
+                }
+            }
         }
     }
 
@@ -173,7 +538,7 @@ final class PostHogUsageReporter{
             normalize(Version.buildString(), "unknown"),
             meta.modVersion,
             text,
-            utcTimestamp(),
+            utcTimestamp(System.currentTimeMillis()),
             localeName(),
             platformName(),
             resolveSubmodStates()
@@ -183,7 +548,7 @@ final class PostHogUsageReporter{
         Thread thread = new Thread(() -> {
             boolean ok = false;
             try{
-                ok = sendFeedbackRequest(payload);
+                ok = postJson(payload, feedbackUserAgent, feedbackHttpTimeoutMs);
             }catch(Throwable t){
                 Log.warn(logTag + " feedback request exception: " + t);
             }
@@ -244,70 +609,9 @@ final class PostHogUsageReporter{
             + "}}";
     }
 
-    private static boolean sendFeedbackRequest(String json){
-        HttpURLConnection conn = null;
-        try{
-            conn = (HttpURLConnection)new URL(endpoint).openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(feedbackHttpTimeoutMs);
-            conn.setReadTimeout(feedbackHttpTimeoutMs);
-            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-            conn.setRequestProperty("User-Agent", feedbackUserAgent);
-            conn.setDoOutput(true);
-
-            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
-            conn.setFixedLengthStreamingMode(bytes.length);
-            try(OutputStream out = conn.getOutputStream()){
-                out.write(bytes);
-            }
-
-            int code = conn.getResponseCode();
-            String body = readBody(code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream());
-            boolean ok = code >= 200 && code < 300;
-            if(ok){
-                Log.info(logTag + " feedback HTTP " + code + " response=" + snippet(body));
-            }else{
-                Log.warn(logTag + " feedback HTTP " + code + " response=" + snippet(body));
-            }
-            return ok;
-        }catch(Throwable t){
-            Log.warn(logTag + " feedback request exception: " + t);
-            return false;
-        }finally{
-            if(conn != null) conn.disconnect();
-        }
-    }
-
-    private static void postResult(Cons<Boolean> callback, boolean ok){
-        if(callback == null) return;
-        if(Core.app != null){
-            Core.app.post(() -> callback.get(ok));
-        }else{
-            callback.get(ok);
-        }
-    }
-
-    private static String playerName(){
-        if(Vars.player == null || Vars.player.name == null) return "";
-        return normalize(Vars.player.name, "");
-    }
-
-    private static String localeName(){
-        try{
-            if(Core.bundle != null) return Core.bundle.getLocale().toString();
-        }catch(Throwable ignored){
-        }
-        return Locale.getDefault().toString();
-    }
-
-    private static String platformName(){
-        return Vars.mobile ? "android" : "desktop";
-    }
-
-    private boolean sendUsage(String distinctId, String gameVersion, String modVersion, int usageMinutes, String timestamp, Map<String, Boolean> submods, int timeoutMs){
-        HttpURLConnection conn = null;
-        try{
-            String json = "{"
+    static String usagePayload(String distinctId, String gameVersion, String modVersion, long usageMinutes,
+                               String timestamp, String activeDate, Map<String, Boolean> submods){
+        return "{"
             + "\"api_key\":\"" + escapeJson(apiKey) + "\","
             + "\"event\":\"" + eventName + "\","
             + "\"distinct_id\":\"" + escapeJson(distinctId) + "\","
@@ -316,15 +620,40 @@ final class PostHogUsageReporter{
             + "\"player_id\":\"" + escapeJson(distinctId) + "\","
             + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
             + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
-            + "\"usage_minutes\":" + usageMinutes + ","
+            + "\"usage_minutes\":" + Math.max(0L, usageMinutes) + ","
+            + "\"active_date\":\"" + escapeJson(activeDate) + "\","
+            + "\"telemetry_version\":" + telemetryVersion + ","
             + "\"submods\":" + encodeSubmods(submods)
             + "}}";
+    }
 
+    static String dailyActivePayload(String distinctId, String gameVersion, String modVersion,
+                                     String timestamp, String activeDate, String locale, String platform){
+        return "{"
+            + "\"api_key\":\"" + escapeJson(apiKey) + "\","
+            + "\"event\":\"" + eventDailyActive + "\","
+            + "\"distinct_id\":\"" + escapeJson(distinctId) + "\","
+            + "\"timestamp\":\"" + escapeJson(timestamp) + "\","
+            + "\"properties\":{"
+            + "\"player_id\":\"" + escapeJson(distinctId) + "\","
+            + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
+            + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
+            + "\"active_date\":\"" + escapeJson(activeDate) + "\","
+            + "\"telemetry_version\":" + telemetryVersion + ","
+            + "\"locale\":\"" + escapeJson(locale) + "\","
+            + "\"platform\":\"" + escapeJson(platform) + "\""
+            + "}}";
+    }
+
+    private static boolean postJson(String json, String userAgent, int timeoutMs){
+        HttpURLConnection conn = null;
+        try{
             conn = (HttpURLConnection)new URL(endpoint).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(timeoutMs);
             conn.setReadTimeout(timeoutMs);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("User-Agent", userAgent);
             conn.setDoOutput(true);
 
             byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
@@ -361,17 +690,10 @@ final class PostHogUsageReporter{
         }
     }
 
-    private static String utcTimestamp(){
-        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
-        format.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return format.format(new Date());
-    }
-
     private void installShutdownHook(){
-        if(shutdownHook != null) return;
-        shutdownHook = new Thread(() -> {
+        Thread shutdownHook = new Thread(() -> {
             try{
-                flush("shutdown-hook", false);
+                flushSync("shutdown-hook", exitFlushBudgetMs);
             }catch(Throwable t){
                 Log.warn(logTag + " shutdown hook flush exception", t);
             }
@@ -460,13 +782,144 @@ final class PostHogUsageReporter{
         return stripped.isEmpty() ? fallback : stripped;
     }
 
+    private static String playerName(){
+        if(Vars.player == null || Vars.player.name == null) return "";
+        return normalize(Vars.player.name, "");
+    }
+
+    private static String localeName(){
+        try{
+            if(Core.bundle != null) return Core.bundle.getLocale().toString();
+        }catch(Throwable ignored){
+        }
+        return Locale.getDefault().toString();
+    }
+
+    private static String platformName(){
+        return Vars.mobile ? "android" : "desktop";
+    }
+
+    /** Wall-clock nanoseconds that may count as active play; long frame stalls/suspends are ignored. */
+    static long countableDeltaNanos(long deltaNanos, long maxGapNanos){
+        return deltaNanos > 0L && deltaNanos <= maxGapNanos ? deltaNanos : 0L;
+    }
+
+    static String localDate(long epochMillis, TimeZone zone){
+        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        format.setTimeZone(zone == null ? TimeZone.getDefault() : zone);
+        return format.format(new Date(epochMillis));
+    }
+
+    static String utcTimestamp(long epochMillis){
+        SimpleDateFormat format = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
+        format.setTimeZone(TimeZone.getTimeZone("UTC"));
+        return format.format(new Date(epochMillis));
+    }
+
+    static String encodePendingActive(Map<String, String> pending){
+        if(pending == null || pending.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for(Map.Entry<String, String> entry : pending.entrySet()){
+            String date = entry.getKey();
+            String timestamp = entry.getValue();
+            if(!validDate(date) || !validTimestamp(timestamp)) continue;
+            if(out.length() > 0) out.append(';');
+            out.append(date).append(',').append(timestamp);
+        }
+        return out.toString();
+    }
+
+    static LinkedHashMap<String, String> decodePendingActive(String encoded){
+        LinkedHashMap<String, String> out = new LinkedHashMap<>();
+        if(encoded == null || encoded.trim().isEmpty()) return out;
+        for(String item : encoded.split(";")){
+            String[] parts = item.trim().split(",", -1);
+            if(parts.length != 2) continue;
+            String date = parts[0].trim();
+            String timestamp = parts[1].trim();
+            if(!validDate(date) || !validTimestamp(timestamp)) continue;
+            out.put(date, timestamp);
+        }
+        return out;
+    }
+
+    static String encodePendingUsage(Map<String, UsageEntry> pending){
+        if(pending == null || pending.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for(Map.Entry<String, UsageEntry> mapEntry : pending.entrySet()){
+            String date = mapEntry.getKey();
+            UsageEntry entry = mapEntry.getValue();
+            if(entry == null || !validDate(date) || !validTimestamp(entry.timestamp) || entry.seconds <= 0L) continue;
+            if(out.length() > 0) out.append(';');
+            out.append(date).append(',').append(entry.timestamp).append(',').append(entry.seconds);
+        }
+        return out.toString();
+    }
+
+    static LinkedHashMap<String, UsageEntry> decodePendingUsage(String encoded){
+        LinkedHashMap<String, UsageEntry> out = new LinkedHashMap<>();
+        if(encoded == null || encoded.trim().isEmpty()) return out;
+        for(String item : encoded.split(";")){
+            String[] parts = item.trim().split(",", -1);
+            if(parts.length != 3) continue;
+            String date = parts[0].trim();
+            String timestamp = parts[1].trim();
+            if(!validDate(date) || !validTimestamp(timestamp)) continue;
+            long seconds;
+            try{
+                seconds = Long.parseLong(parts[2].trim());
+            }catch(NumberFormatException ignored){
+                continue;
+            }
+            if(seconds <= 0L) continue;
+            out.put(date, new UsageEntry(timestamp, Math.min(maxPendingSeconds, seconds)));
+        }
+        return out;
+    }
+
+    static String encodeReportedDates(Iterable<String> dates){
+        if(dates == null) return "";
+        StringBuilder out = new StringBuilder();
+        for(String date : dates){
+            if(!validDate(date)) continue;
+            if(out.length() > 0) out.append(';');
+            out.append(date);
+        }
+        return out.toString();
+    }
+
+    static LinkedHashSet<String> decodeReportedDates(String encoded){
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        if(encoded == null || encoded.trim().isEmpty()) return out;
+        for(String item : encoded.split(";")){
+            String date = item.trim();
+            if(validDate(date)) out.add(date);
+        }
+        return out;
+    }
+
+    private static boolean validDate(String value){
+        if(value == null || value.length() != 10) return false;
+        return value.charAt(4) == '-' && value.charAt(7) == '-';
+    }
+
+    private static boolean validTimestamp(String value){
+        if(value == null || value.length() < 20 || value.length() > 24) return false;
+        return value.charAt(10) == 'T' && value.endsWith("Z");
+    }
+
+    private static long saturatedAdd(long a, long b){
+        long result = a + b;
+        return result < 0L ? Long.MAX_VALUE : result;
+    }
+
     static String escapeJson(String value){
         if(value == null) return "";
         StringBuilder out = new StringBuilder(value.length() + 16);
         for(int i = 0; i < value.length(); i++){
             char c = value.charAt(i);
             switch(c){
-                case '\"': out.append("\\\""); break;
+                case '"': out.append("\\\""); break;
                 case '\\': out.append("\\\\"); break;
                 case '\b': out.append("\\b"); break;
                 case '\f': out.append("\\f"); break;
@@ -520,12 +973,12 @@ final class PostHogUsageReporter{
         return oneLine.substring(0, 220) + "...";
     }
 
-    private void persistPendingMinutes(int value){
-        Core.settings.put(keyPendingMinutes, Math.max(0, value));
-        try{
-            Core.settings.forceSave();
-        }catch(Throwable t){
-            Log.warn(logTag + " forceSave failed", t);
+    private static void postResult(Cons<Boolean> callback, boolean ok){
+        if(callback == null) return;
+        if(Core.app != null){
+            Core.app.post(() -> callback.get(ok));
+        }else{
+            callback.get(ok);
         }
     }
 
@@ -541,12 +994,88 @@ final class PostHogUsageReporter{
         }
     }
 
+    /** One local-day usage bucket; {@code inFlightSeconds} is transient and never persisted. */
+    static final class UsageEntry{
+        final String timestamp;
+        long seconds;
+        long inFlightSeconds;
+
+        UsageEntry(String timestamp, long seconds){
+            this.timestamp = timestamp == null ? "" : timestamp;
+            this.seconds = Math.max(0L, seconds);
+        }
+    }
+
+    private static final class Upload{
+        static final int KIND_ACTIVE = 0;
+        static final int KIND_USAGE = 1;
+
+        final int kind;
+        final String key;
+        final String timestamp;
+        final long sentSeconds;
+        final String json;
+
+        private Upload(int kind, String key, String timestamp, long sentSeconds, String json){
+            this.kind = kind;
+            this.key = key;
+            this.timestamp = timestamp;
+            this.sentSeconds = sentSeconds;
+            this.json = json;
+        }
+
+        static Upload active(String date, String timestamp, String json){
+            return new Upload(KIND_ACTIVE, date, timestamp, 0L, json);
+        }
+
+        static Upload usage(String date, long sentSeconds, String json){
+            return new Upload(KIND_USAGE, date, "", sentSeconds, json);
+        }
+    }
+
+    private final class UploadTask implements Runnable{
+        final List<Upload> uploads;
+        final CountDownLatch done = new CountDownLatch(1);
+        volatile boolean allOk;
+
+        UploadTask(List<Upload> uploads){
+            this.uploads = uploads;
+        }
+
+        void releaseAll(){
+            releaseInFlight(uploads, 0);
+        }
+
+        @Override
+        public void run(){
+            boolean ok = true;
+            int index = 0;
+            try{
+                for(; index < uploads.size(); index++){
+                    Upload upload = uploads.get(index);
+                    if(!postJson(upload.json, feedbackUserAgent, uploadRequestTimeoutMs)){
+                        ok = false;
+                        break;
+                    }
+                    markUploadSuccess(upload);
+                }
+            }catch(Throwable t){
+                ok = false;
+                Log.warn(logTag + " upload task exception", t);
+            }finally{
+                releaseInFlight(uploads, index);
+                allOk = ok && index == uploads.size();
+                done.countDown();
+            }
+        }
+    }
+
     private static final class ModMeta{
-        final String modName;
+        final String name;
         final String modVersion;
 
-        ModMeta(String modName, String modVersion){
-            this.modName = modName;
+        ModMeta(String name, String modVersion){
+            this.name = name;
             this.modVersion = modVersion;
         }
     }

@@ -833,7 +833,7 @@ public class BekToolsMod extends Mod{
         addSubmodState(states, "更自然的地形生成 V2", moduleBetterTerrainGen, betterTerrainGen != null, betterTerrainGen != null && BetterTerrainGenV2Mod.hasBeenUsed());
         addSubmodState(states, "智能拆除", moduleAutoPruner, autoPruner != null, false);
         addSubmodState(states, "导管染色", moduleColorTheDucts, colorTheDucts != null, false);
-        addSubmodState(states, "LogicSugar", moduleLogicSugar, logicSugar != null, false);
+        addSubmodState(states, "LogicSugar", moduleLogicSugar, logicSugar != null, logicSugar != null);
         addSubmodState(states, "增强小地图", moduleBetterMiniMap, betterMiniMap != null, true);
         addSubmodState(states, "物流速率增强", moduleBetterLogisticsSpeed, betterLogisticsSpeed != null, true);
         addSubmodState(states, "快捷键增强", moduleBetterHotKey, betterHotKey != null, false);

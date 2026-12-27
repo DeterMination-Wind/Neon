@@ -85,7 +85,7 @@ MindustryX 的 `SettingsTable.act()` 会在 `list.size` 发生变化时自动触
 以下两个内部单元不属于玩家功能，但由聚合核心统一管理：
 
 - `moduleProfiler`：`NeonProfilerFeature`，提供运行时性能剖析指令。
-- `moduleUsageReporter`：`PostHogUsageReporter`，在会话结束时上报 `mod_session_end` 使用快照（包含本地 SHA-256 哈希后的玩家标识 `sha256:<hex>`、玩家名、游戏与模组版本、使用分钟数及模块可用性）；原始 UUID 不会上传，但玩家名仍为明文，因此**不属于完全匿名遥测**。该模块独立捕获异常，上报失败不影响正常游玩。
+- `moduleUsageReporter`：`PostHogUsageReporter`，拆成两条流：`mod_daily_active` 在每个本地自然日首次进入真实游玩（未暂停、非编辑器）时记录并重试上传（`active_date`、`telemetry_version:2`、游戏与模组版本、`locale`/`platform`，不含玩家名与时长）；`mod_session_end` 用 `System.nanoTime()` 墙钟累计活跃分钟（丢弃超长挂起间隔），按本地日期分桶持久化到 `bek-posthog-pending-usage.v2`，每 30 秒检查点落盘、每 15 分钟活跃时间以及暂停/退出/关窗时增量上传，成功才扣减已发送的整分钟并保留余数，含 `usage_minutes`、`active_date`、`telemetry_version:2` 与模块可用性快照（`submods`；其中 `LogicSugar` 按模块是否加载上报）。待发每日活跃日期与已上报日期存在 `bek-posthog-pending-active.v2` / `bek-posthog-reported-active-dates.v2`。`Core.app.addListener` 在移动端 `pause()` 做约 1 秒有界同步 flush、桌面失焦只落盘并异步上传，`DisposeEvent` 与 shutdown hook 在约 1.3 秒总预算内等待上传。原始 UUID 不上传，用量事件不含玩家名（反馈事件仍带玩家名，因此整体**不属于完全匿名遥测**）；该模块独立捕获异常，失败/断网保留待发状态并在下次启动重试，不影响正常游玩。
 - **应用内反馈**：总览页底部与工作台顶栏右侧的反馈按钮统一经 `NeonSettingsContext.openFeedback()` 调用 `BekToolsMod.openFeedback()`，打开与 LogicSugar 同款布局的 `NeonFeedbackDialog`（标题、说明、2000 字输入框、隐私提示、发送/取消），不再跳转 QQ 群或 Discord。发送时由 `PostHogUsageReporter.sendFeedback()` 在后台线程向 PostHog 提交 `mod_feedback` 事件，附带消息正文、`player_id`（本地 SHA-256 哈希，离线单机无可用标识时回退到本地生成的安装标识）、玩家名、游戏与 Neon 版本、`locale`、`platform` 与模块启用快照；`$geoip_country_name` 由 PostHog 按连接推导，不上传存档或处理器程序。用户主动点击发送时即使关闭 `neon-telemetry-enabled` 也会提交；失败时保留输入并提示重试。
 
 ## 改动守则

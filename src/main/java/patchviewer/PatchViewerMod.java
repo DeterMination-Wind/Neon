@@ -133,6 +133,10 @@ public class PatchViewerMod extends Mod{
     private Table lastBuildInfoRebuildRoot;
     private final ObjectMap<TextureRegion, UnlockableContent> contentByRegionCache = new ObjectMap<>();
     private boolean contentByRegionCacheBuilt;
+    private ContentInfoDialog hookedDialog;
+    private ContentInfoDialog foreignDialog;
+    private Table foreignDialogTable;
+    private boolean foreignDialogLogged;
     private boolean baselineCaptured;
     private boolean placementReflectAttempted;
     private boolean placementReflectReady;
@@ -204,9 +208,15 @@ public class PatchViewerMod extends Mod{
 
     private void installDialogHook(){
         try{
-            if(Vars.ui == null) return;
-            final ContentInfoDialog originalDialog = Vars.ui.content;
-            Vars.ui.content = new ContentInfoDialog(){
+            if(Vars.ui == null || Vars.ui.content == null) return;
+            ContentInfoDialog currentDialog = Vars.ui.content;
+            if(currentDialog.getClass() != ContentInfoDialog.class){
+                // Another mod (for example TMI) already replaced Vars.ui.content. Keep its dialog in
+                // place so its own show() override still runs; syncContentDialogHook() patches it.
+                return;
+            }
+            final ContentInfoDialog originalDialog = currentDialog;
+            ContentInfoDialog hook = new ContentInfoDialog(){
                 @Override
                 public void show(UnlockableContent content){
                     if(!isPatchViewerEnabled() || !hasPatchInfo(content)){
@@ -226,9 +236,152 @@ public class PatchViewerMod extends Mod{
                     showPatched(this, content);
                 }
             };
+            hookedDialog = hook;
+            Vars.ui.content = hook;
         }catch(Throwable error){
             Log.err("[PatchViewer] Failed to hook ContentInfoDialog.", error);
         }
+    }
+
+    /**
+     * Other mods (for example TMI) may replace Vars.ui.content after ClientLoadEvent. Replacing
+     * their ContentInfoDialog back would drop their show() override and buttons, so keep their
+     * dialog in place and apply PatchViewer's diff once its native content table appears.
+     */
+    private void syncContentDialogHook(){
+        if(Vars.ui == null) return;
+        ContentInfoDialog dialog = Vars.ui.content;
+        if(dialog == null || dialog == hookedDialog){
+            foreignDialog = null;
+            foreignDialogTable = null;
+            return;
+        }
+        if(!dialog.isShown()){
+            foreignDialog = null;
+            foreignDialogTable = null;
+            return;
+        }
+        if(!isPatchViewerEnabled()) return;
+
+        Table table = findNativeContentTable(dialog.cont);
+        if(table == null) return;
+        if(dialog == foreignDialog && table == foreignDialogTable) return;
+
+        foreignDialog = dialog;
+        foreignDialogTable = table;
+        UnlockableContent content = contentFromDialogTable(table);
+        if(content == null || !hasPatchInfo(content)) return;
+        if(!foreignDialogLogged){
+            foreignDialogLogged = true;
+            Log.info("[PatchViewer] ContentInfoDialog was replaced by @; patching it after show.", dialog.getClass().getName());
+        }
+        showPatched(dialog, content);
+    }
+
+    private UnlockableContent contentFromDialogTable(Table root){
+        if(root == null) return null;
+        Table titleTable = findDialogTitleTable(root);
+        if(titleTable == null) return null;
+        Label titleLabel = firstLabelIn(titleTable);
+        if(titleLabel == null) return null;
+
+        CharSequence rawText = titleLabel.getText();
+        String visible = Strings.stripColors(rawText == null ? "" : rawText.toString()).trim();
+        if(visible.isEmpty()) return null;
+        String[] lines = visible.split("\\r?\\n");
+        String localizedName = lines.length > 0 ? lines[0].trim() : "";
+        String internalName = null;
+        for(int i = 1; i < lines.length; i++){
+            String line = lines[i].trim();
+            if(line.isEmpty()) continue;
+            line = line.replaceAll("\\s*<#-?\\d+>\\s*$", "").trim();
+            if(!line.isEmpty()){
+                internalName = line;
+                break;
+            }
+        }
+
+        TextureRegion iconRegion = firstImageRegion(titleTable);
+        UnlockableContent nameOnly = null;
+        UnlockableContent iconLocalized = null;
+        UnlockableContent localizedOnly = null;
+        boolean localizedAmbiguous = false;
+        for(UnlockableContent content : collectAllContents()){
+            if(content == null) continue;
+            String contentLocalized = content.localizedName == null ? "" : Strings.stripColors(content.localizedName).trim();
+            boolean localizedMatches = !localizedName.isEmpty() && localizedName.equals(contentLocalized);
+            boolean iconMatches = iconMatchesContent(content, iconRegion);
+            if(internalName != null && internalName.equals(content.name)){
+                if(localizedMatches) return content;
+                if(nameOnly == null || iconMatches) nameOnly = content;
+            }
+            if(localizedMatches){
+                if(iconMatches && iconLocalized == null) iconLocalized = content;
+                if(localizedOnly == null) localizedOnly = content;
+                else if(localizedOnly != content) localizedAmbiguous = true;
+            }
+        }
+        if(nameOnly != null) return nameOnly;
+        if(iconLocalized != null) return iconLocalized;
+        return localizedAmbiguous ? null : localizedOnly;
+    }
+
+    private Table findDialogTitleTable(Table root){
+        if(root == null) return null;
+        Seq<Cell> cells = root.getCells();
+        for(int i = 0; i < cells.size; i++){
+            Element child = cells.get(i).get();
+            if(!(child instanceof Table)) continue;
+            if(containsImage(child) && firstLabelIn(child) != null) return (Table)child;
+        }
+        return null;
+    }
+
+    private boolean containsImage(Element element){
+        if(element == null) return false;
+        if(element instanceof Image) return true;
+        if(element instanceof Group){
+            Seq<Element> children = ((Group)element).getChildren();
+            for(int i = 0; i < children.size; i++){
+                if(containsImage(children.get(i))) return true;
+            }
+        }
+        return false;
+    }
+
+    private Label firstLabelIn(Element element){
+        if(element == null) return null;
+        if(element instanceof Label) return (Label)element;
+        if(element instanceof Group){
+            Seq<Element> children = ((Group)element).getChildren();
+            for(int i = 0; i < children.size; i++){
+                Label label = firstLabelIn(children.get(i));
+                if(label != null) return label;
+            }
+        }
+        return null;
+    }
+
+    private TextureRegion firstImageRegion(Element element){
+        if(element == null) return null;
+        if(element instanceof Image){
+            if(((Image)element).getDrawable() instanceof TextureRegionDrawable){
+                TextureRegion region = ((TextureRegionDrawable)((Image)element).getDrawable()).getRegion();
+                if(region != null) return region;
+            }
+        }
+        if(element instanceof Group){
+            Seq<Element> children = ((Group)element).getChildren();
+            for(int i = 0; i < children.size; i++){
+                TextureRegion region = firstImageRegion(children.get(i));
+                if(region != null) return region;
+            }
+        }
+        return null;
+    }
+
+    private boolean iconMatchesContent(UnlockableContent content, TextureRegion region){
+        return content != null && region != null && (sameRegion(content.uiIcon, region) || sameRegion(content.fullIcon, region));
     }
 
     private boolean hasPatchInfo(UnlockableContent content){
@@ -322,6 +475,7 @@ public class PatchViewerMod extends Mod{
     }
 
     private void updateQuickDisplay(){
+        syncContentDialogHook();
         if(!baselineCaptured && isPatchViewerEnabled()) captureBaselineAtStartup();
         if(!shouldShowQuickDiff()){
             hideQuickHud();

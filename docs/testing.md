@@ -1,6 +1,6 @@
 # 测试指南
 
-Neon 使用独立的 JavaExec 进程执行断言式测试。运行 `test` 或 `check` 时，Gradle 会执行下列九个任务及 `repoRulesCheck`。属性测试固定随机种子，失败时请保留报错输入和堆栈。
+Neon 使用独立的 JavaExec 进程执行断言式测试。运行 `test` 或 `check` 时，Gradle 会执行下列十个任务及 `repoRulesCheck`。属性测试固定随机种子，失败时请保留报错输入和堆栈。
 
 ## 自动化回归任务
 
@@ -15,6 +15,7 @@ Neon 使用独立的 JavaExec 进程执行断言式测试。运行 `test` 或 `c
 | `compilerPropertyTest` | 覆盖嵌套与未完成参数、固定槽位读写、选板分栏、高亮还原、存储跨度和临时变量。 |
 | `reconnectSearchTest` | 在 3×2 网格穷举所有非空有序起点子集和非空目标集合，另测 2,000 个含重复点的随机输入，与原先的整图 FIFO 搜索对照两个端点。 |
 | `standaloneUpdateCheckTest` | 离线检查八个独立入口的设置、记时点、并发检查和版本比较。 |
+| `neonFeedbackTest` | 检查 Neon 反馈对话框的 `mod_feedback` 事件载荷、JSON 转义、反馈按钮接线，以及中英繁本地与合并 bundle 的反馈文案键。 |
 
 ```powershell
 .\gradlew.bat test              # 运行全部回归任务

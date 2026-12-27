@@ -2,6 +2,7 @@ package bektools;
 
 import arc.Core;
 import arc.Events;
+import arc.func.Cons;
 import arc.util.Log;
 import arc.util.Strings;
 import arc.util.Time;
@@ -26,6 +27,7 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
@@ -40,9 +42,13 @@ final class PostHogUsageReporter{
     private static final String apiKey = "phc_ry3vePCjmUFcy9oQ765tTDA2FagUXVrMcw3DWPsVCkn9";
     private static final String endpoint = "https://us.i.posthog.com/i/v0/e/";
     private static final String eventName = "mod_session_end";
+    static final String eventFeedback = "mod_feedback";
+    private static final String feedbackUserAgent = "Neon-PostHog";
+    private static final int feedbackHttpTimeoutMs = 2500;
 
     private static final String keyPendingMinutes = "bek-posthog-pending-minutes";
     private static final String keyStablePlayerId = "bek-posthog-stable-player-id";
+    private static final String keyFeedbackPlayerId = "bek-posthog-feedback-id";
     /** Prefix marking a distinct id that is already a local SHA-256 digest. */
     private static final String hashedIdPrefix = "sha256:";
     private static final int minFlushMinutes = 2;
@@ -143,6 +149,159 @@ final class PostHogUsageReporter{
         }else{
             uploadTask.run();
         }
+    }
+
+    /**
+     * Sends the feedback text as a dedicated PostHog event. HTTP runs on a daemon thread so the
+     * settings dialog never blocks the render thread; {@code callback} is delivered on the app
+     * thread with the request result. User-initiated feedback is sent even when background usage
+     * telemetry is switched off.
+     */
+    void sendFeedback(String message, Cons<Boolean> callback){
+        String text = message == null ? "" : message.trim();
+        if(text.isEmpty()){
+            postResult(callback, false);
+            return;
+        }
+
+        // Read every game-side value on the caller (UI/app) thread; the worker only does HTTP.
+        String distinctId = feedbackDistinctId();
+        ModMeta meta = resolveModMeta();
+        String payload = feedbackPayload(
+            distinctId,
+            playerName(),
+            normalize(Version.buildString(), "unknown"),
+            meta.modVersion,
+            text,
+            utcTimestamp(),
+            localeName(),
+            platformName(),
+            resolveSubmodStates()
+        );
+        Log.info(logTag + " feedback prepared. length=" + text.length() + ", distinct_id=" + distinctId);
+
+        Thread thread = new Thread(() -> {
+            boolean ok = false;
+            try{
+                ok = sendFeedbackRequest(payload);
+            }catch(Throwable t){
+                Log.warn(logTag + " feedback request exception: " + t);
+            }
+            postResult(callback, ok);
+        }, "neon-posthog-feedback");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /**
+     * Resolves the distinct id for a feedback event. Offline singleplayer can expose "[LOCAL]"
+     * from both player and platform lookups, so user-submitted feedback falls back to a locally
+     * generated, hashed per-install id instead of sending "unknown".
+     */
+    private String feedbackDistinctId(){
+        PlayerIdResolution cached = cachedIdResolution;
+        if(cached != null && !normalizeRaw(cached.playerId).isEmpty()){
+            return cached.playerId;
+        }
+        PlayerIdResolution resolved = resolvePlayerId();
+        if(!resolved.playerId.isEmpty()){
+            return resolved.playerId;
+        }
+
+        String fallback = Core.settings == null ? "" : normalizeRaw(Core.settings.getString(keyFeedbackPlayerId, ""));
+        if(!fallback.isEmpty()){
+            return fallback;
+        }
+        String generated = hashId("neon-" + UUID.randomUUID());
+        if(Core.settings != null){
+            Core.settings.put(keyFeedbackPlayerId, generated);
+            try{
+                Core.settings.forceSave();
+            }catch(Throwable t){
+                Log.warn(logTag + " feedback id forceSave failed", t);
+            }
+        }
+        return generated;
+    }
+
+    static String feedbackPayload(String distinctId, String playerName, String gameVersion, String modVersion,
+                                   String message, String timestamp, String locale, String platform,
+                                   Map<String, Boolean> submods){
+        return "{"
+            + "\"api_key\":\"" + escapeJson(apiKey) + "\","
+            + "\"event\":\"" + eventFeedback + "\","
+            + "\"distinct_id\":\"" + escapeJson(distinctId) + "\","
+            + "\"timestamp\":\"" + escapeJson(timestamp) + "\","
+            + "\"properties\":{"
+            + "\"message\":\"" + escapeJson(message) + "\","
+            + "\"player_id\":\"" + escapeJson(distinctId) + "\","
+            + "\"player_name\":\"" + escapeJson(playerName) + "\","
+            + "\"game_version\":\"" + escapeJson(gameVersion) + "\","
+            + "\"mod_version\":\"" + escapeJson(modVersion) + "\","
+            + "\"locale\":\"" + escapeJson(locale) + "\","
+            + "\"platform\":\"" + escapeJson(platform) + "\","
+            + "\"submods\":" + encodeSubmods(submods)
+            + "}}";
+    }
+
+    private static boolean sendFeedbackRequest(String json){
+        HttpURLConnection conn = null;
+        try{
+            conn = (HttpURLConnection)new URL(endpoint).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(feedbackHttpTimeoutMs);
+            conn.setReadTimeout(feedbackHttpTimeoutMs);
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
+            conn.setRequestProperty("User-Agent", feedbackUserAgent);
+            conn.setDoOutput(true);
+
+            byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(bytes.length);
+            try(OutputStream out = conn.getOutputStream()){
+                out.write(bytes);
+            }
+
+            int code = conn.getResponseCode();
+            String body = readBody(code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream());
+            boolean ok = code >= 200 && code < 300;
+            if(ok){
+                Log.info(logTag + " feedback HTTP " + code + " response=" + snippet(body));
+            }else{
+                Log.warn(logTag + " feedback HTTP " + code + " response=" + snippet(body));
+            }
+            return ok;
+        }catch(Throwable t){
+            Log.warn(logTag + " feedback request exception: " + t);
+            return false;
+        }finally{
+            if(conn != null) conn.disconnect();
+        }
+    }
+
+    private static void postResult(Cons<Boolean> callback, boolean ok){
+        if(callback == null) return;
+        if(Core.app != null){
+            Core.app.post(() -> callback.get(ok));
+        }else{
+            callback.get(ok);
+        }
+    }
+
+    private static String playerName(){
+        if(Vars.player == null || Vars.player.name == null) return "";
+        return normalize(Vars.player.name, "");
+    }
+
+    private static String localeName(){
+        try{
+            if(Core.bundle != null) return Core.bundle.getLocale().toString();
+        }catch(Throwable ignored){
+        }
+        return Locale.getDefault().toString();
+    }
+
+    private static String platformName(){
+        return Vars.mobile ? "android" : "desktop";
     }
 
     private boolean sendUsage(String distinctId, String gameVersion, String modVersion, int usageMinutes, String timestamp, Map<String, Boolean> submods, int timeoutMs){
@@ -301,7 +460,7 @@ final class PostHogUsageReporter{
         return stripped.isEmpty() ? fallback : stripped;
     }
 
-    private static String escapeJson(String value){
+    static String escapeJson(String value){
         if(value == null) return "";
         StringBuilder out = new StringBuilder(value.length() + 16);
         for(int i = 0; i < value.length(); i++){

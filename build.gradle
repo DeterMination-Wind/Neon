@@ -101,7 +101,8 @@ def regressionTests = [
     androidHostInterfaceDefaultMethodTest: 'bektools.AndroidHostInterfaceDefaultMethodTest',
     neonArchitectureRulesTest: 'bektools.NeonArchitectureRulesTest',
     blockEditorPropertyTest: 'logicsugar.assist.autocomplete.BlockEditorPropertyTest',
-    standaloneUpdateCheckTest: 'bektools.update.StandaloneUpdateCheckTest'
+    standaloneUpdateCheckTest: 'bektools.update.StandaloneUpdateCheckTest',
+    neonFeedbackTest: 'bektools.NeonFeedbackTest'
 ]
 
 regressionTests.each{ taskName, entryPoint ->
@@ -122,6 +123,10 @@ tasks.named("neonArchitectureRulesTest"){
     args(projectDir.absolutePath)
 }
 
+tasks.named("neonFeedbackTest"){
+    args(projectDir.absolutePath)
+}
+
 tasks.register("repoRulesCheck", Exec){
     group = "verification"
     description = "Checks mod descriptors, bundle key parity, dev-identity guard, and Markdown prose conventions."
@@ -139,6 +144,7 @@ tasks.named("test").configure{
     dependsOn tasks.named("neonArchitectureRulesTest")
     dependsOn tasks.named("blockEditorPropertyTest")
     dependsOn tasks.named("standaloneUpdateCheckTest")
+    dependsOn tasks.named("neonFeedbackTest")
     dependsOn tasks.named("repoRulesCheck")
 }
 

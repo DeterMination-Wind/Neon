@@ -59,6 +59,7 @@
 
 ### 反馈
 
+- 游戏内反馈：在 `设置 → 模组 → Neon` 的总览页底部或顶栏右侧点击「反馈」按钮直接提交
 - [BEK 辅助 mod 反馈群](https://qm.qq.com/q/cZWzPa4cTu)
 
 ### 开发者构建
@@ -121,6 +122,7 @@ Neon adds no new blocks, units, or resources and **requires zero server-side ins
 
 ### Feedback
 
+- In-game: open `Settings -> Mods -> Neon` and click the **Feedback** button in the top bar or at the bottom of the overview page
 - [Discord feedback channel](https://discord.com/channels/391020510269669376/1467903894716940522)
 
 ### Development

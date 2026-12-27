@@ -86,6 +86,7 @@ MindustryX 的 `SettingsTable.act()` 会在 `list.size` 发生变化时自动触
 
 - `moduleProfiler`：`NeonProfilerFeature`，提供运行时性能剖析指令。
 - `moduleUsageReporter`：`PostHogUsageReporter`，在会话结束时上报 `mod_session_end` 使用快照（包含本地 SHA-256 哈希后的玩家标识 `sha256:<hex>`、玩家名、游戏与模组版本、使用分钟数及模块可用性）；原始 UUID 不会上传，但玩家名仍为明文，因此**不属于完全匿名遥测**。该模块独立捕获异常，上报失败不影响正常游玩。
+- **应用内反馈**：总览页底部与工作台顶栏右侧的反馈按钮统一经 `NeonSettingsContext.openFeedback()` 调用 `BekToolsMod.openFeedback()`，打开与 LogicSugar 同款布局的 `NeonFeedbackDialog`（标题、说明、2000 字输入框、隐私提示、发送/取消），不再跳转 QQ 群或 Discord。发送时由 `PostHogUsageReporter.sendFeedback()` 在后台线程向 PostHog 提交 `mod_feedback` 事件，附带消息正文、`player_id`（本地 SHA-256 哈希，离线单机无可用标识时回退到本地生成的安装标识）、玩家名、游戏与 Neon 版本、`locale`、`platform` 与模块启用快照；`$geoip_country_name` 由 PostHog 按连接推导，不上传存档或处理器程序。用户主动点击发送时即使关闭 `neon-telemetry-enabled` 也会提交；失败时保留输入并提示重试。
 
 ## 改动守则
 

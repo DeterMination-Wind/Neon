@@ -14,6 +14,7 @@ import arc.util.Strings;
 import arc.util.Time;
 import arc.util.io.PropertiesUtils;
 import bektools.profiler.NeonProfilerFeature;
+import bektools.ui.NeonFeedbackDialog;
 import bektools.ui.NeonSettingsContext;
 import bektools.ui.NeonSettingsHostSetting;
 import bektools.ui.NeonSettingsModule;
@@ -84,9 +85,6 @@ import static mindustry.Vars.ui;
  * supplies X-specific bridges and ModX subclasses through the protected constructor.
  */
 public class BekToolsMod extends Mod{
-    private static final String feedbackDiscordUrl = "https://discord.com/channels/391020510269669376/1467903894716940522";
-    private static final String feedbackChineseUrl = "https://qm.qq.com/q/wkddSGW1J8";
-
     private static final String modulePgmm = "pgmm";
     private static final String moduleStealthPath = "sp";
     private static final String moduleCustomMarker = "cm";
@@ -907,7 +905,7 @@ public class BekToolsMod extends Mod{
 
             @Override
             public void openFeedback(){
-                BekToolsMod.openFeedback();
+                BekToolsMod.this.openFeedback();
             }
         };
 
@@ -1030,7 +1028,11 @@ public class BekToolsMod extends Mod{
         return locale.toLowerCase(Locale.ROOT).startsWith("zh");
     }
 
-    private static void openFeedback(){
-        Core.app.openURI(isChineseLocale() ? feedbackChineseUrl : feedbackDiscordUrl);
+    private void openFeedback(){
+        if(postHogUsageReporter == null){
+            if(Vars.ui != null) Vars.ui.showErrorMessage("@bektools.feedback.failed");
+            return;
+        }
+        new NeonFeedbackDialog(postHogUsageReporter::sendFeedback).show();
     }
 }

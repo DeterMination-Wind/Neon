@@ -212,6 +212,7 @@ public final class NeonArchitectureRulesTest{
             "neonArchitectureRulesTest",
             "blockEditorPropertyTest",
             "standaloneUpdateCheckTest",
+            "neonFeedbackTest",
             "repoRulesCheck"
         };
         for(String task : requiredTasks){

@@ -6,32 +6,24 @@
 
 ### 本次新增
 
-- **内置 LogicSugar 升级到 v6.6.0**
-- **代码视图新增 `iterlinks()` 语法糖，支持遍历处理器链接并用同行 `if` 或 `where` 过滤**
-
-### 本次改动
-
-- **积木选板中高级流程控制与单位控制默认顺序重新整理，额外单位控制积木改用单位控制配色**
+- **内置 LogicSugar 升级到 v6.6.1**
+- **反馈按钮改为应用内反馈对话框**
 
 ### 本次修复
 
-- **库函数返回表达式与嵌套实参中的调用不再遗漏函数体，内联编译也不再误报源码载体缺失**
-- **代码视图不再吞掉以 `type` 开头的变量语句，并提示不要把 `.type` 与字符串比较**
-- **源码载体分片超过指令上限时改为拒绝保存并保留草稿，不再静默丢失源码**
+- **代码视图与积木视图往返时，需要临时变量的表达式会保留原表达式**
+- **If Begin 条件与 Return 表达式在视图切换后保持表达式模式**
+- **PatchViewer 的差异内容不再被 TMI 的 ContentInfoDialog 覆盖**
 
 ## English
 
 ### Added
 
-- **Bundled LogicSugar is updated to v6.6.0**
-- **Code View adds `iterlinks()` syntax to iterate processor links, with inline `if` or `where` filtering**
-
-### Changed
-
-- **The default palette order for Advanced Flow Control and Unit Control has been reorganized, and the extra unit-control cards now use the Unit Control colour**
+- **Bundled LogicSugar is upgraded to v6.6.1**
+- **The feedback button now opens an in-app feedback dialog**
 
 ### Fixed
 
-- **Calls inside library return expressions and nested arguments no longer omit function bodies, and inline compilation no longer falsely reports a missing carrier**
-- **Code View no longer swallows variable statements starting with `type` and warns against comparing `.type` with a string**
-- **Source carriers whose shards exceed the instruction limit now refuse the save and keep the draft instead of silently dropping the source**
+- **Expressions that need temporaries keep their original form when switching between Code View and Blocks**
+- **If Begin conditions and Return expressions stay in expression form across view switches**
+- **PatchViewer diffs are no longer hidden by TMI's ContentInfoDialog**

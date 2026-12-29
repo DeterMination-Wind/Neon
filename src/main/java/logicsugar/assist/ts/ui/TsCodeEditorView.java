@@ -64,8 +64,6 @@ public class TsCodeEditorView extends Table{
     private boolean replaceVisible = false;
     private int[] findMatches = new int[0];
     private int findActiveIndex = -1;
-    private final java.util.Deque<Integer> undoCarets = new java.util.ArrayDeque<>();
-    private final java.util.Deque<Integer> redoCarets = new java.util.ArrayDeque<>();
     private final TsAssistScheduler scheduler = new TsAssistScheduler();
     private final EditHistory history = new EditHistory();
     private final Vec2 tmpCaretPos = new Vec2();
@@ -294,8 +292,6 @@ public class TsCodeEditorView extends Table{
         codeArea.onTextEdited = text -> {
             if(!applyingHistory){
                 history.record(text);
-                undoCarets.push(codeArea.getCursorPosition());
-                redoCarets.clear();
             }
             setDirty(true);
             scheduler.onDocumentEdited(text, Time.millis());
@@ -351,6 +347,10 @@ public class TsCodeEditorView extends Table{
     }
 
     public void openFindBar(){
+        openFindBar(true);
+    }
+
+    private void openFindBar(boolean focusFind){
         findVisible = true;
         findSlot.clearChildren();
         findSlot.add(findBar).growX().minWidth(0f);
@@ -360,26 +360,37 @@ public class TsCodeEditorView extends Table{
             findField.setText(sel);
         }
         runFind(findField.getText(), false);
-        if(Core.scene != null) Core.scene.setKeyboardFocus(findField);
+        if(focusFind){
+            focusInlineBarField(findField, findImeClient);
+        }
         invalidateHierarchy();
     }
 
     public void openReplaceBar(){
         replaceVisible = true;
-        openFindBar();
-        if(Core.scene != null){
-            String q = findField.getText();
-            Core.scene.setKeyboardFocus(q != null && !q.isEmpty() ? replaceField : findField);
+        openFindBar(false);
+        String q = findField.getText();
+        if(q != null && !q.isEmpty()){
+            focusInlineBarField(replaceField, replaceImeClient);
+        }else{
+            focusInlineBarField(findField, findImeClient);
         }
     }
 
     private void setReplaceVisible(boolean visible, boolean focusReplace){
         replaceVisible = visible;
         syncReplaceRow();
-        if(visible && focusReplace && Core.scene != null){
-            Core.scene.setKeyboardFocus(replaceField);
+        if(visible && focusReplace){
+            focusInlineBarField(replaceField, replaceImeClient);
         }
         invalidateHierarchy();
+    }
+
+    private void focusInlineBarField(arc.scene.ui.TextField field, MobileImeBridge.Client client){
+        if(Core.scene != null) Core.scene.setKeyboardFocus(field);
+        if(client != null && MobileImeBridge.get().isAvailable()){
+            MobileImeBridge.get().begin(client);
+        }
     }
 
     private void syncReplaceRow(){
@@ -398,12 +409,19 @@ public class TsCodeEditorView extends Table{
     }
 
     public void closeFindBar(){
+        boolean hadBarIme = MobileImeBridge.get().isAvailable()
+            && (MobileImeBridge.get().isActiveClient(findImeClient)
+                || MobileImeBridge.get().isActiveClient(replaceImeClient)
+                || (Core.scene != null && (Core.scene.getKeyboardFocus() == findField || Core.scene.getKeyboardFocus() == replaceField)));
         findVisible = false;
         findSlot.clearChildren();
         findMatches = new int[0];
         findActiveIndex = -1;
         codeArea.setFindHighlights(findMatches, 0, -1);
         if(Core.scene != null) Core.scene.setKeyboardFocus(codeArea);
+        if(hadBarIme){
+            codeArea.keepMobileImeAlive();
+        }
         invalidateHierarchy();
     }
 
@@ -448,9 +466,6 @@ public class TsCodeEditorView extends Table{
         }finally{
             applyingHistory = false;
         }
-        undoCarets.push(prevCaret);
-        if(undoCarets.size() > 200) undoCarets.removeLast();
-        redoCarets.clear();
         history.record(result.text);
         setDirty(true);
         scheduler.onDocumentEdited(result.text, Time.millis());
@@ -737,41 +752,93 @@ public class TsCodeEditorView extends Table{
         return history.canRedo();
     }
 
+    /**
+     * Computes the cursor position at the end of the undone/redone content by diffing
+     * the common prefix and non-overlapping common suffix of {@code before} and {@code after}.
+     */
+    public static int computeEditEndCursor(String before, String after){
+        String a = before == null ? "" : before;
+        String b = after == null ? "" : after;
+        int aLen = a.length();
+        int bLen = b.length();
+        int minLen = Math.min(aLen, bLen);
+        int prefix = 0;
+        while(prefix < minLen && a.charAt(prefix) == b.charAt(prefix)){
+            prefix++;
+        }
+        int suffix = 0;
+        int maxSuffix = minLen - prefix;
+        while(suffix < maxSuffix && a.charAt(aLen - 1 - suffix) == b.charAt(bLen - 1 - suffix)){
+            suffix++;
+        }
+        return Math.max(0, Math.min(bLen, bLen - suffix));
+    }
+
+    private boolean shouldKeepMobileImeForHistoryAction(){
+        if(!MobileImeBridge.get().isAvailable()) return false;
+        return MobileImeBridge.get().isActiveClient(codeArea)
+            || (Core.scene != null && Core.scene.getKeyboardFocus() == codeArea);
+    }
+
     public void undo(){
-        if(!history.canUndo()) return;
-        String prev = history.undo(codeArea.getText());
-        if(prev == null) return;
+        boolean keepIme = shouldKeepMobileImeForHistoryAction();
+        if(!history.canUndo()){
+            if(keepIme) codeArea.keepMobileImeAlive();
+            return;
+        }
+        String before = codeArea.getText();
+        String prev = history.undo(before);
+        if(prev == null){
+            if(keepIme) codeArea.keepMobileImeAlive();
+            return;
+        }
         applyingHistory = true;
         try{
             codeArea.setCodeText(prev);
             history.applied(prev);
-        redoCarets.push(codeArea.getCursorPosition());
-        if(!undoCarets.isEmpty()) codeArea.setCursorPosition(Math.max(0, Math.min(undoCarets.pop(), prev.length())));
-        codeArea.ensureCursorVisible();
-        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+            int targetCaret = computeEditEndCursor(before, prev);
+            codeArea.clearSelection();
+            codeArea.setCursorPosition(targetCaret);
+            codeArea.ensureCursorVisible();
+            if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
             setDirty(true);
             scheduler.onDocumentEdited(prev, Time.millis());
         }finally{
             applyingHistory = false;
         }
+        if(keepIme){
+            codeArea.keepMobileImeAlive();
+        }
     }
 
     public void redo(){
-        if(!history.canRedo()) return;
-        String next = history.redo(codeArea.getText());
-        if(next == null) return;
+        boolean keepIme = shouldKeepMobileImeForHistoryAction();
+        if(!history.canRedo()){
+            if(keepIme) codeArea.keepMobileImeAlive();
+            return;
+        }
+        String before = codeArea.getText();
+        String next = history.redo(before);
+        if(next == null){
+            if(keepIme) codeArea.keepMobileImeAlive();
+            return;
+        }
         applyingHistory = true;
         try{
             codeArea.setCodeText(next);
             history.applied(next);
-        undoCarets.push(codeArea.getCursorPosition());
-        if(!redoCarets.isEmpty()) codeArea.setCursorPosition(Math.max(0, Math.min(redoCarets.pop(), next.length())));
-        codeArea.ensureCursorVisible();
-        if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
+            int targetCaret = computeEditEndCursor(before, next);
+            codeArea.clearSelection();
+            codeArea.setCursorPosition(targetCaret);
+            codeArea.ensureCursorVisible();
+            if(statusListener != null) statusListener.onCaretUpdated(codeArea.getCurrentLineOneBased(), codeArea.getCurrentColumnOneBased());
             setDirty(true);
             scheduler.onDocumentEdited(next, Time.millis());
         }finally{
             applyingHistory = false;
+        }
+        if(keepIme){
+            codeArea.keepMobileImeAlive();
         }
     }
 
@@ -889,6 +956,21 @@ public class TsCodeEditorView extends Table{
         };
     }
 
+    private boolean isFindBarAccessory(arc.scene.Element el){
+        if(el == null || findBar == null) return false;
+        arc.scene.Element cur = el;
+        boolean insideFindBar = false;
+        while(cur != null){
+            if(cur instanceof arc.scene.ui.TextField) return false;
+            if(cur == findBar){
+                insideFindBar = true;
+                break;
+            }
+            cur = cur.parent;
+        }
+        return insideFindBar;
+    }
+
     private arc.scene.ui.TextField createInlineBarField(
         arc.func.Cons<String> onImeTextChanged,
         Runnable onImeAction,
@@ -899,10 +981,26 @@ public class TsCodeEditorView extends Table{
 
             InlineBarField(){
                 super("", Styles.nodeField);
+                if(MobileImeBridge.get().isAvailable()){
+                    this.hasInputDialog = true;
+                }
                 addListener(new arc.scene.event.FocusListener(){
                     @Override
                     public void keyboardFocusChanged(FocusEvent event, arc.scene.Element actor, boolean focused){
                         if(!focused && MobileImeBridge.get().isAvailable()){
+                            arc.scene.Element target = event != null ? event.relatedActor : null;
+                            if(target == null && Core.scene != null){
+                                target = Core.scene.getHoverElement();
+                            }
+                            if(target == null && Core.scene != null && Core.input != null && Core.input.isTouched()){
+                                arc.math.geom.Vec2 stagePos = Core.scene.screenToStageCoordinates(
+                                    arc.util.Tmp.v1.set(Core.input.mouseX(), Core.input.mouseY()));
+                                target = Core.scene.hit(stagePos.x, stagePos.y, true);
+                            }
+                            if(isFindBarAccessory(target)){
+                                if(event != null) event.cancel();
+                                return;
+                            }
                             MobileImeBridge.get().end(InlineBarField.this);
                         }
                     }
@@ -913,7 +1011,11 @@ public class TsCodeEditorView extends Table{
                         hasInputDialog = MobileImeBridge.get().isAvailable();
                         if(pointer == 0 && MobileImeBridge.get().isAvailable()){
                             if(Core.scene != null) Core.scene.setKeyboardFocus(InlineBarField.this);
-                            MobileImeBridge.get().begin(InlineBarField.this);
+                            if(MobileImeBridge.get().isActiveClient(InlineBarField.this)){
+                                MobileImeBridge.get().sync(InlineBarField.this);
+                            }else{
+                                MobileImeBridge.get().begin(InlineBarField.this);
+                            }
                         }
                         return false;
                     }
@@ -922,7 +1024,12 @@ public class TsCodeEditorView extends Table{
 
             @Override
             public void addInputDialog(){
-                // Disable Arc modal mobile AlertDialog for find/replace bar as well.
+                // Disable Arc modal mobile AlertDialog; keep hasInputDialog=true when
+                // MobileImeBridge is available so TextFieldClickListener never invokes
+                // Core.input.setOnscreenKeyboardVisible(true) on GLSurfaceView on first tap.
+                if(MobileImeBridge.get().isAvailable()){
+                    this.hasInputDialog = true;
+                }
             }
 
             @Override public String imeText(){ return getText(); }
@@ -1074,13 +1181,11 @@ public class TsCodeEditorView extends Table{
     public void releaseOnHide(){
         cleanupPopup();
         history.reset("");
-        undoCarets.clear();
-        redoCarets.clear();
         findMatches = new int[0];
         findActiveIndex = -1;
         dirty = false;
         codeArea.setDiagnostics(java.util.Collections.emptyList());
-        codeArea.setText("");
+        codeArea.setCodeText("");
         diagnosticsPanel.setDiagnostics(java.util.Collections.emptyList(), "");
     }
 

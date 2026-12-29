@@ -108,11 +108,13 @@ public class TsMobileEditorDialog extends Dialog{
             Button undoBtn = iconButton(RustwrightTheme.Glyph.UNDO, RustwrightTheme.TEXT_PRIMARY, () -> {
                 if(cb != null) cb.onUndo();
             }, undoHolder);
+            undoBtn.name = "codeUndoBtn";
             topBar.add(undoBtn).size(36f).padRight(1f);
 
             Button redoBtn = iconButton(RustwrightTheme.Glyph.REDO, RustwrightTheme.TEXT_PRIMARY, () -> {
                 if(cb != null) cb.onRedo();
             }, redoHolder);
+            redoBtn.name = "codeRedoBtn";
             topBar.add(redoBtn).size(36f).padRight(1f);
 
             topBar.add(iconButton(RustwrightTheme.Glyph.SAVE, RustwrightTheme.TEXT_PRIMARY, () -> {
@@ -132,6 +134,7 @@ public class TsMobileEditorDialog extends Dialog{
 
         // Row 2: Rustwright-style breadcrumb & status strip (30dp, strictly single-line)
         langBtn = new TextButton("[TS]", Styles.cleart);
+        langBtn.name = "codeLangBtn";
         langBtn.getLabel().setFontScale(0.82f);
         langBtn.getLabel().setColor(RustwrightTheme.ACCENT_CRUMB);
         langBtn.getLabel().setWrap(false);
@@ -141,6 +144,7 @@ public class TsMobileEditorDialog extends Dialog{
         });
 
         diagBtn = new TextButton(L10n.text("logicsugar.ts.diag.ok", "OK"), Styles.cleart);
+        diagBtn.name = "codeDiagBtn";
         diagBtn.getLabel().setFontScale(0.80f);
         diagBtn.getLabel().setColor(Pal.heal);
         diagBtn.getLabel().setWrap(false);
@@ -174,6 +178,7 @@ public class TsMobileEditorDialog extends Dialog{
             strip.add(budgetLabel).padRight(4f);
 
             Button diagChev = new Button(Styles.cleart);
+            diagChev.name = "codeDiagBtn";
             Image chevImg = new Image(RustwrightTheme.icon(RustwrightTheme.Glyph.CHEVRON_UP));
             chevImg.setColor(RustwrightTheme.ACCENT_ORANGE);
             diagChev.add(chevImg).size(15f);
@@ -270,6 +275,7 @@ public class TsMobileEditorDialog extends Dialog{
             lbl.setWrap(true);
             bar.add(lbl).left().growX().minWidth(0f).padRight(6f);
             TextButton close = new TextButton("×", Styles.cleart);
+            close.name = "codeNoticeCloseBtn";
             close.getLabel().setFontScale(0.95f);
             close.getLabel().setColor(RustwrightTheme.TEXT_MUTED);
             close.clicked(() -> {

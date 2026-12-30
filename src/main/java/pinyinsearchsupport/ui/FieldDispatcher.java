@@ -90,14 +90,16 @@ public final class FieldDispatcher{
 
             if(!keysCollected) collectBundleKeys();
 
+            ObjectSet<ClassLoader> hiddenModLoaders = HiddenModFilter.collectHiddenModLoaders();
+
             scanScratch.clear();
             collect(Core.scene.root, 0, new int[]{0}, scanScratch);
             for(int i = 0; i < scanScratch.size; i++){
                 TextField f = scanScratch.get(i);
                 if(f == null || records.containsKey(f)) continue;
-                if(!isSearchField(f)) continue;
+                if(!isSearchField(f) || HiddenModFilter.isHiddenModField(f, null, hiddenModLoaders)) continue;
                 try{
-                    attach(f);
+                    attach(f, hiddenModLoaders);
                 }catch(Throwable t){
                     Log.warn("[PinyinSearchSupport] attach failed: @", t.getMessage());
                 }
@@ -242,7 +244,12 @@ public final class FieldDispatcher{
     }
 
     boolean attach(TextField field){
+        return attach(field, HiddenModFilter.collectHiddenModLoaders());
+    }
+
+    private boolean attach(TextField field, ObjectSet<ClassLoader> hiddenModLoaders){
         if(field == null || records.containsKey(field)) return false;
+        if(HiddenModFilter.isHiddenModField(field, null, hiddenModLoaders)) return false;
 
         Seq<EventListener> listeners = field.getListeners();
         if(listeners == null || listeners.isEmpty()) return false;
@@ -385,7 +392,8 @@ public final class FieldDispatcher{
         if(typed == null) typed = "";
 
         boolean schematicSearch = SchematicsAdapter.isSchematicsSearch(field);
-        if(!shouldDispatchSearch(typed, schematicSearch) || isModsSearchField(field, record)){
+        if(!shouldDispatchSearch(typed, schematicSearch) || isModsSearchField(field, record)
+            || HiddenModFilter.isHiddenModField(field, list, HiddenModFilter.collectHiddenModLoaders())){
             record.snapshot = null;
             fireListeners(field, list);
             return;
@@ -478,7 +486,8 @@ public final class FieldDispatcher{
         }
 
         boolean schematicSearch = SchematicsAdapter.isSchematicsSearch(field);
-        if(!shouldDispatchSearch(typed, schematicSearch) || isModsSearchField(field, record)){
+        if(!shouldDispatchSearch(typed, schematicSearch) || isModsSearchField(field, record)
+            || HiddenModFilter.isHiddenModField(field, record.vanillas, HiddenModFilter.collectHiddenModLoaders())){
             record.snapshot = null;
             return;
         }

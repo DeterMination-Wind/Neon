@@ -30,11 +30,14 @@ import arc.struct.StringMap;
 import mindustry.Vars;
 import mindustry.core.UI;
 import mindustry.game.Schematic;
+import mindustry.mod.Mods;
 import pinyinsearchsupport.match.MatchEngine;
 import pinyinsearchsupport.match.PinyinIndex;
 import pinyinsearchsupport.match.PinyinMatchProperties;
 import sun.misc.Unsafe;
 
+import java.io.InputStream;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.util.Random;
 
@@ -57,11 +60,13 @@ public final class PinyinScopeContextTest{
         GL20 originalGl20 = Core.gl20;
         Scene originalScene = Core.scene;
         UI originalUi = Vars.ui;
+        Mods originalMods = Vars.mods;
         try{
             Core.graphics = new MockGraphics();
             Core.app = new MockApplication();
             Core.gl = Core.gl20 = new MockGL20();
             Vars.ui = null;
+            Vars.mods = null;
             Random random = new Random(0x4e454f4eL);
             for(int trial = 0; trial < 16; trial++){
                 testOtherDialogsDoNotInvalidateFocusedEditor(random.nextInt(6));
@@ -80,6 +85,8 @@ public final class PinyinScopeContextTest{
             testMatchEngineBoundariesAndFuzzy();
             testPinyinIndexBoundedCacheAndSurrogates();
             testSearchTextExtractorBoundsAndTooltips();
+            testHiddenModSearchDialogsAreNotHijacked();
+            testHiddenDropdownPaneIsIgnored();
         }finally{
             Core.graphics = originalGraphics;
             Core.app = originalApp;
@@ -87,6 +94,7 @@ public final class PinyinScopeContextTest{
             Core.gl20 = originalGl20;
             Core.scene = originalScene;
             Vars.ui = originalUi;
+            Vars.mods = originalMods;
         }
     }
 
@@ -436,6 +444,163 @@ public final class PinyinScopeContextTest{
         }
         check(vanillaCalls[0] >= 1 && vanillaCalls[0] <= 2,
             "reentrant listener caused unexpected invocation count: " + vanillaCalls[0]);
+    }
+
+    private static void testHiddenModSearchDialogsAreNotHijacked() throws Exception{
+        Mods previousMods = Vars.mods;
+        try{
+            ChildFirstLoader hiddenLoader = new ChildFirstLoader(PinyinScopeContextTest.class.getClassLoader());
+            ChildFirstLoader contentLoader = new ChildFirstLoader(PinyinScopeContextTest.class.getClassLoader());
+
+            Class<?> hiddenDialogCls = hiddenLoader.loadIsolated(ExternalModDialog.class.getName());
+            Class<?> hiddenCallbackCls = hiddenLoader.loadIsolated(ExternalModCallback.class.getName());
+            Class<?> contentDialogCls = contentLoader.loadIsolated(ExternalModDialog.class.getName());
+
+            Mods mods = (Mods)unsafe.allocateInstance(Mods.class);
+            Field modsField = field(Mods.class, "mods");
+            Seq<Mods.LoadedMod> loadedMods = new Seq<>();
+            loadedMods.add(fakeMod(hiddenLoader, true));
+            loadedMods.add(fakeMod(contentLoader, false));
+            // Neon itself is also hidden: true and shares FieldDispatcher's ClassLoader; it must remain supported.
+            loadedMods.add(fakeMod(FieldDispatcher.class.getClassLoader(), true));
+            modsField.set(mods, loadedMods);
+            Vars.mods = mods;
+
+            // 1. Custom Dialog subclass owned by an external hidden: true mod must not be attached.
+            Fixture fixture = new Fixture();
+            Constructor<?> hiddenCtor = hiddenDialogCls.getDeclaredConstructor(String.class, DialogStyle.class);
+            hiddenCtor.setAccessible(true);
+            Dialog hiddenDialog = (Dialog)hiddenCtor.newInstance("MusicSquare", fixture.dialogStyle);
+            TextField hiddenField = fixture.field();
+            hiddenField.name = "search";
+            hiddenField.changed(() -> {});
+            Table sourceDropdown = new Table();
+            sourceDropdown.add(fixture.label("NetEase")).row();
+            hiddenDialog.cont.add(hiddenField).row();
+            hiddenDialog.cont.add(new ScrollPane(sourceDropdown, new ScrollPaneStyle()));
+            fixture.scene.root.addChild(hiddenDialog);
+            focus(fixture.scene, hiddenField);
+
+            FieldDispatcher dispatcher = new FieldDispatcher();
+            check(!dispatcher.attach(hiddenField), "hidden: true mod Dialog search field was hijacked");
+            dispatcher.scan();
+            check(!dispatcher.hasTrackedFields(), "scan() attached to a hidden: true mod Dialog search field");
+
+            // 2. Plain Dialog whose TextField ChangeListener callback is owned by an external hidden: true mod.
+            Dialog plainDialog = fixture.dialog();
+            Constructor<?> cbCtor = hiddenCallbackCls.getDeclaredConstructor();
+            cbCtor.setAccessible(true);
+            @SuppressWarnings("unchecked")
+            arc.func.Cons<String> modCons = (arc.func.Cons<String>)cbCtor.newInstance();
+            Table row = new Table();
+            fixture.scene.addStyle(TextFieldStyle.class, fixture.fieldStyle);
+            TextField wrappedField = row.field("", modCons).get();
+            wrappedField.name = "search";
+            plainDialog.cont.add(row).row();
+            plainDialog.cont.add(new ScrollPane(resultsTable(), new ScrollPaneStyle()));
+            fixture.scene.root.addChild(plainDialog);
+            focus(fixture.scene, wrappedField);
+
+            check(!dispatcher.attach(wrappedField), "hidden: true mod callback search field was hijacked");
+
+            // 3. Non-hidden (hidden: false) mod Dialog remains supported.
+            Constructor<?> contentCtor = contentDialogCls.getDeclaredConstructor(String.class, DialogStyle.class);
+            contentCtor.setAccessible(true);
+            Dialog contentDialog = (Dialog)contentCtor.newInstance("ContentMod", fixture.dialogStyle);
+            TextField contentField = fixture.field();
+            contentField.name = "search";
+            contentField.changed(() -> {});
+            contentDialog.cont.add(contentField).row();
+            contentDialog.cont.add(new ScrollPane(resultsTable(), new ScrollPaneStyle()));
+            fixture.scene.root.addChild(contentDialog);
+            focus(fixture.scene, contentField);
+
+            check(dispatcher.attach(contentField), "hidden: false mod Dialog search field was wrongly excluded");
+
+            // 4. Neon's own Dialog (same ClassLoader as FieldDispatcher) remains supported even with hidden: true.
+            Dialog ownDialog = fixture.dialog();
+            TextField ownField = fixture.field();
+            ownField.name = "search";
+            ownField.changed(() -> {});
+            ownDialog.cont.add(ownField).row();
+            ownDialog.cont.add(new ScrollPane(resultsTable(), new ScrollPaneStyle()));
+            fixture.scene.root.addChild(ownDialog);
+            focus(fixture.scene, ownField);
+
+            check(dispatcher.attach(ownField), "Neon's own search field was wrongly excluded");
+        }finally{
+            Vars.mods = previousMods;
+        }
+    }
+
+    private static void testHiddenDropdownPaneIsIgnored() throws Exception{
+        Fixture fixture = new Fixture();
+        Dialog dialog = fixture.dialog();
+        TextField field = fixture.field();
+        Table searchRow = new Table();
+        searchRow.add(field);
+
+        Table dropdownTable = new Table();
+        dropdownTable.add(fixture.label("Provider A")).row();
+        Table dropdownWrapper = new Table();
+        dropdownWrapper.add(new ScrollPane(dropdownTable, new ScrollPaneStyle()));
+        dropdownWrapper.visible = false;
+
+        Table visibleResults = new Table();
+        visibleResults.add(fixture.label("铜")).row();
+        ScrollPane visiblePane = new ScrollPane(visibleResults, new ScrollPaneStyle());
+
+        dialog.cont.add(searchRow).row();
+        dialog.cont.add(dropdownWrapper).row();
+        dialog.cont.add(visiblePane);
+        fixture.scene.root.addChild(dialog);
+        focus(fixture.scene, field);
+
+        ScopeTree.Context context = ScopeTree.capture(field);
+        check(context != null && context.isActive(field), "dialog context was inactive");
+        ScopeTree scope = ScopeTree.locate(field, context);
+        check(scope != null && scope.primaryPane() == visiblePane,
+            "hidden dropdown ScrollPane interfered with locating the visible results pane");
+
+        visibleResults.clearChildren();
+        check(ScopeTree.locate(field, context) == null,
+            "hidden dropdown ScrollPane was selected when the visible results table was empty");
+    }
+
+    private static Mods.LoadedMod fakeMod(ClassLoader loader, boolean hidden) throws Exception{
+        Mods.LoadedMod mod = (Mods.LoadedMod)unsafe.allocateInstance(Mods.LoadedMod.class);
+        Mods.ModMeta meta = new Mods.ModMeta();
+        meta.hidden = hidden;
+        field(Mods.LoadedMod.class, "meta").set(mod, meta);
+        mod.loader = loader;
+        return mod;
+    }
+
+    public static class ExternalModDialog extends Dialog{
+        public ExternalModDialog(String title, DialogStyle style){
+            super(title, style);
+        }
+    }
+
+    public static class ExternalModCallback implements arc.func.Cons<String>{
+        @Override
+        public void get(String s){
+        }
+    }
+
+    private static final class ChildFirstLoader extends ClassLoader{
+        ChildFirstLoader(ClassLoader parent){
+            super(parent);
+        }
+
+        Class<?> loadIsolated(String className) throws Exception{
+            String resource = className.replace('.', '/') + ".class";
+            try(InputStream in = getParent().getResourceAsStream(resource)){
+                if(in == null) throw new ClassNotFoundException(className);
+                byte[] bytes = in.readAllBytes();
+                return defineClass(className, bytes, 0, bytes.length);
+            }
+        }
     }
 
     private static Schematic schematic(String name){

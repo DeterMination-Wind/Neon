@@ -132,6 +132,8 @@ public final class ScopeTree{
     private static Candidate candidate(TextField field, Context context, ScrollPane pane){
         if(field == null || context == null || pane == null || pane.getScene() != context.scene) return null;
         if(!context.owns(field) || !context.owns(pane)) return null;
+        if(!visibleThrough(pane, context.root)) return null;
+        if(HiddenModFilter.isHiddenModElement(pane, context.root)) return null;
         Element widget = pane.getWidget();
         if(!(widget instanceof Table)) return null;
 

@@ -135,7 +135,8 @@ public final class SugarDecompiler{
 
         // Nothing stored to trust: only a verified inference may replace the code, and only for
         // a processor program (library text has no control flow to infer).
-        Result recovered = librarySession ? null : decompile(code, privileged);
+        Result recovered = (librarySession || !logicsugar.LogicSugarSettings.reconstructMlog())
+            ? null : decompile(code, privileged);
         if(recovered != null && recovered.verified && recovered.matchedMode != null
             && !"flat".equals(recovered.matchedMode) && recovered.structured > 0){
             return new Opening(recovered.sugar, OpeningMode.inferred);
@@ -245,6 +246,10 @@ public final class SugarDecompiler{
             // recovered candidate regenerates its own carrier, which the verification strips,
             // while the target stream still contains the old one. Retry on the bare
             // instruction stream; the same recompilation gate applies.
+            if(!logicsugar.LogicSugarSettings.reconstructMlog()){
+                notes.add("stored sugar carrier was stale; skipped reconstruction (logicsugar.reconstructMlog=false)");
+                return new Result(input, false, "raw", 0, 0, notes);
+            }
             String bare = stripCarrierVariables(input);
             if(!bare.trim().isEmpty()){
                 List<String> retryNotes = new ArrayList<>();

@@ -491,10 +491,10 @@ public final class TsTypeChecker{
             String fnName = id.name;
             if("unitpool".equals(fnName)){
                 if(!call.incomplete){
-                    if(call.args.size() < 1 || call.args.size() > 3){
+                    if(call.args.size() < 1 || call.args.size() > 4){
                         diagnostics.add(TsDiagnostic.error(call.line, call.column, call.endColumn,
                             "ts.sem.arity-mismatch", "logicsugar.ts.diag.arity_mismatch",
-                            "''unitpool'' expects 1 to 3 argument(s), got {0}", call.args.size()));
+                            "''unitpool'' expects 1 to 4 argument(s), got {0}", call.args.size()));
                     }else{
                         TsAst.Expr a0 = call.args.get(0);
                         boolean validSize = false;
@@ -505,6 +505,37 @@ public final class TsTypeChecker{
                             diagnostics.add(TsDiagnostic.error(a0.line, a0.column, a0.endColumn,
                                 "ts.sem.unitpool-size", "logicsugar.ts.diag.unitpool_size",
                                 "unitpool size must be a positive integer (>= 1)"));
+                        }
+                        boolean seenKind = false, seenTable = false, seenDispatch = false;
+                        for(int ai = 1; ai < call.args.size(); ai++){
+                            TsAst.Expr optExpr = call.args.get(ai);
+                            String optVal = (optExpr instanceof TsAst.StringLit sl) ? sl.value : null;
+                            if("unit".equals(optVal) || "value".equals(optVal)){
+                                if(seenKind){
+                                    diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                        "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                        "{0}", "duplicate unitpool kind option '" + optVal + "'"));
+                                }
+                                seenKind = true;
+                            }else if("raw".equals(optVal) || "bounds".equals(optVal)){
+                                if(seenTable){
+                                    diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                        "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                        "{0}", "duplicate unitpool table option '" + optVal + "'"));
+                                }
+                                seenTable = true;
+                            }else if("sub".equals(optVal) || "inline".equals(optVal)){
+                                if(seenDispatch){
+                                    diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                        "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                        "{0}", "duplicate unitpool dispatch option '" + optVal + "'"));
+                                }
+                                seenDispatch = true;
+                            }else{
+                                diagnostics.add(TsDiagnostic.error(optExpr.line, optExpr.column, optExpr.endColumn,
+                                    "ts.sem.unitpool-option", "logicsugar.ts.diag.compile_error",
+                                    "{0}", "invalid unitpool option (expected \"unit\" | \"value\" | \"raw\" | \"bounds\" | \"sub\" | \"inline\")"));
+                            }
                         }
                     }
                 }

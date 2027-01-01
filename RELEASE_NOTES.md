@@ -6,20 +6,18 @@
 
 ### 本次新增
 
-- **内置拼音搜索支持升级到 v2.3.3**
+- **内置 LogicSugar 升级到 v6.7.4**
 
 ### 本次修复
 
-- **拼音搜索不再拦截其他隐藏辅助模组的搜索框与下拉窗口**
-- **隐藏或折叠状态的下拉列表不再被误判为拼音搜索结果面板**
+- **代码视图中输入带连字符变量后的部分属性名时不再闪退**
 
 ## English
 
 ### Added
 
-- **Bundled PinyinSearchSupport is now v2.3.3**
+- **Bundled LogicSugar is now v6.7.4**
 
 ### Fixed
 
-- **Pinyin search no longer hijacks search fields or dropdowns from other hidden utility mods**
-- **Hidden or collapsed dropdown panes are no longer misidentified as pinyin search result lists**
+- **Typing a partial property name after a hyphenated variable in the Code View no longer crashes**

@@ -24,8 +24,13 @@ public final class NeonTelemetryTest{
         escapingAndHashing();
         usagePayloadContract();
         dailyActivePayloadContract();
+        uploadSchedulingContract();
+        uploadLifecycleContract();
+        checkpointTimestampContract();
         timeAndPendingState();
         sourceContract(root);
+        optOutContract(root);
+        embeddedLogicSugarContract(root);
         System.out.println("NeonTelemetryTest: all checks passed");
     }
 
@@ -78,6 +83,86 @@ public final class NeonTelemetryTest{
         require(json, "\"platform\":\"android\"", "platform property");
         check(!json.contains("\"usage_minutes\""), "daily active must not carry duration");
         check(!json.contains("\"player_name\""), "daily active must stay free of player names");
+    }
+
+    private static void uploadSchedulingContract(){
+        long nanosPerSecond = 1_000_000_000L;
+        long intervalNanos = PostHogUsageReporter.uploadIntervalSeconds * nanosPerSecond;
+        // Continuous active play: usage accumulates every minute, but until the 15-minute
+        // checkpoint no upload may be scheduled because nothing has failed.
+        for(int minute = 1; minute < 15; minute++){
+            long activeSinceUploadNanos = minute * 60L * nanosPerSecond;
+            check(!PostHogUsageReporter.shouldCheckpointUsage(activeSinceUploadNanos),
+                "usage must not checkpoint before the 15-minute interval (minute " + minute + ")");
+            check(!PostHogUsageReporter.shouldRetryFailedUpload(false, true, minute * 60_000L),
+                "newly accumulated usage without a failure must not trigger a per-minute retry");
+        }
+        check(!PostHogUsageReporter.shouldCheckpointUsage(intervalNanos - 1L),
+            "checkpoint must wait for the full interval");
+        check(PostHogUsageReporter.shouldCheckpointUsage(intervalNanos),
+            "15-minute checkpoint must schedule a usage upload");
+
+        check(!PostHogUsageReporter.shouldRetryFailedUpload(true, true,
+                PostHogUsageReporter.retryPendingMillis - 1L),
+            "a failed upload must wait at least 60 seconds before retrying");
+        check(PostHogUsageReporter.shouldRetryFailedUpload(true, true,
+                PostHogUsageReporter.retryPendingMillis),
+            "a failed upload must retry after 60 seconds");
+        check(!PostHogUsageReporter.shouldRetryFailedUpload(false, true,
+                PostHogUsageReporter.retryPendingMillis),
+            "retries require an actual prior failure");
+        check(!PostHogUsageReporter.shouldRetryFailedUpload(true, false,
+                PostHogUsageReporter.retryPendingMillis),
+            "a failure flag alone must not schedule retries without uploadable pending usage");
+    }
+
+    private static void uploadLifecycleContract(){
+        // The inactive branch must run at most once after leaving active play; a sub-second
+        // remainder used to keep it re-entering every frame and forceSave()ing forever.
+        long activeNanos = 1_500_000_000L;
+        check(PostHogUsageReporter.shouldHandleInactiveTransition(0L, activeNanos),
+            "first inactive frame after leaving active play must run the leave transition");
+        long remainderAfterLeave = PostHogUsageReporter.activeRemainderNanos(activeNanos, true);
+        check(remainderAfterLeave == 0L,
+            "leaving active play must discard the sub-second remainder");
+        for(int frame = 0; frame < 5; frame++){
+            check(!PostHogUsageReporter.shouldHandleInactiveTransition(0L, remainderAfterLeave),
+                "inactive branch must not re-enter on later paused/menu frames");
+        }
+        check(PostHogUsageReporter.activeRemainderNanos(activeNanos, false) == 500_000_000L,
+            "while-active rolls/checkpoints must keep the sub-second remainder");
+        check(!PostHogUsageReporter.shouldHandleInactiveTransition(0L, 0L),
+            "clean inactive state must be a no-op");
+
+        // Failure flag semantics: failed tasks set it, successful tasks clear it.
+        check(!PostHogUsageReporter.nextUploadFailedFlag(true),
+            "successful upload task must clear the failure/retry flag");
+        check(PostHogUsageReporter.nextUploadFailedFlag(false),
+            "failed or aborted upload task must set the failure/retry flag");
+
+        // Runtime opt-out aborts a batch already submitted to the executor.
+        check(PostHogUsageReporter.shouldAbortUploadBatch(false),
+            "disabled telemetry must abort the remainder of an upload batch");
+        check(!PostHogUsageReporter.shouldAbortUploadBatch(true),
+            "enabled telemetry must keep sending upload batches");
+    }
+
+    private static void checkpointTimestampContract(){
+        String dayFirstTimestamp = "2026-12-27T01:02:03Z";
+        PostHogUsageReporter.UsageEntry entry =
+            new PostHogUsageReporter.UsageEntry(dayFirstTimestamp, 17L * 60L);
+        String checkpointTimestamp = PostHogUsageReporter.utcTimestamp(
+            Instant.parse("2026-12-27T01:17:03Z").toEpochMilli());
+        check(!checkpointTimestamp.equals(entry.timestamp),
+            "usage event timestamp must be the checkpoint moment, not the day's first active moment");
+
+        String json = PostHogUsageReporter.usagePayload("player-1", "160.1", "200013", 17L,
+            checkpointTimestamp, "2026-12-27", null);
+        require(json, "\"timestamp\":\"" + checkpointTimestamp + "\"",
+            "usage timestamp must be the upload/checkpoint moment");
+        check(!json.contains("\"timestamp\":\"" + dayFirstTimestamp + "\""),
+            "usage timestamp must not reuse the day-first active timestamp");
+        require(json, "\"active_date\":\"2026-12-27\"", "active_date must still be the local day bucket");
     }
 
     private static void timeAndPendingState(){
@@ -146,15 +231,170 @@ public final class NeonTelemetryTest{
         check(reporter.contains("keyPendingActive") && reporter.contains("keyPendingUsage"),
             "pending presence and usage state must be persisted separately");
         check(!reporter.contains("keyPendingMinutes"), "the legacy pending-minutes accumulator must be gone");
+        check(reporter.contains("shouldCheckpointUsage(activeSinceUploadNanos)"),
+            "active-play usage uploads must be driven by the 15-minute checkpoint helper");
+        check(compactContains(reporter, "shouldRetryFailedUpload(lastUploadFailed,"),
+            "active-play retries must require the actual failure flag");
+        check(compactContains(reporter, "lastUploadFailed = nextUploadFailedFlag(allOk)"),
+            "the retry flag must be set from real upload task results");
+        String update = methodBody(reporter, "private void onUpdate(){");
+        check(!compactContains(update, "if(!schedule && hasUploadablePendingLocked()"),
+            "newly accumulated usage alone must not schedule per-minute uploads");
+        check(compactContains(update, "rollActiveLocked(true)"),
+            "leaving active play must discard the sub-second remainder for a one-shot transition");
+        String buildUploads = methodBody(reporter, "private List<Upload> buildUploadsLocked(){");
+        check(compactContains(buildUploads, "utcTimestamp(System.currentTimeMillis())"),
+            "usage checkpoint timestamp must come from the actual upload moment");
+        check(!buildUploads.contains("usage.timestamp"),
+            "usage event timestamp must not use the persisted day-first active moment");
+        check(compactContains(buildUploads, "minutes, uploadTimestamp, date, submods"),
+            "usage event timestamp must use the upload/checkpoint capture time");
 
         String mod = read(root.resolve("src/main/java/bektools/BekToolsMod.java"));
         check(mod.contains("addSubmodState(states, \"LogicSugar\", moduleLogicSugar, logicSugar != null, logicSugar != null)"),
             "the LogicSugar submod snapshot flag must reflect whether the module is loaded");
     }
 
+    private static void optOutContract(Path root) throws IOException{
+        String reporter = read(root.resolve("src/main/java/bektools/PostHogUsageReporter.java"));
+        String load = methodBody(reporter, "void onClientLoad(){");
+        int guard = load.indexOf("!isTelemetryEnabled()");
+        check(guard >= 0 && load.indexOf("return;", guard) >= 0,
+            "opt-out must return before installing telemetry");
+        int returnIndex = load.indexOf("return;", guard);
+        check(load.indexOf("uploadExecutor =") > returnIndex
+                && load.indexOf("Core.app.addListener") > returnIndex
+                && load.indexOf("installShutdownHook()") > returnIndex,
+            "opt-out must skip executor, update listener, lifecycle listener and shutdown hook");
+
+        String update = methodBody(reporter, "private void onUpdate(){");
+        check(update.contains("if(!installed || !isTelemetryEnabled()) return;"),
+            "onUpdate must bail out when telemetry is disabled");
+        String schedule = methodBody(reporter, "private void scheduleAsyncUpload(){");
+        check(schedule.contains("if(!installed || Vars.headless || !isTelemetryEnabled()) return;"),
+            "async uploads must bail out when telemetry is disabled");
+        String flush = methodBody(reporter, "private void flushSync(String source, long budgetMs){");
+        check(flush.contains("!isTelemetryEnabled()"),
+            "sync flush must bail out when telemetry is disabled");
+        String pause = methodBody(reporter, "private void onAppPause(){");
+        check(pause.contains("!isTelemetryEnabled()"),
+            "pause flush must bail out when telemetry is disabled");
+        String resume = methodBody(reporter, "private void onAppResume(){");
+        check(resume.contains("!isTelemetryEnabled()"),
+            "resume retry must bail out when telemetry is disabled");
+
+        String feedback = methodBody(reporter, "void sendFeedback(String message, Cons<Boolean> callback){");
+        check(!feedback.contains("isTelemetryEnabled"),
+            "user-initiated feedback must still work when background telemetry is opted out");
+
+        String taskRun = methodBody(reporter, "public void run(){");
+        String compactRun = compact(taskRun);
+        int abortAt = compactRun.indexOf(compact("if(shouldAbortUploadBatch(isTelemetryEnabled()))"));
+        int postAt = compactRun.indexOf("postJson(");
+        check(abortAt >= 0 && postAt >= 0 && abortAt < postAt,
+            "each upload must re-check the runtime opt-out before sending");
+        check(compactContains(taskRun, "releaseInFlight(uploads, index)"),
+            "aborted upload batches must release their remaining in-flight markers");
+    }
+
+    /**
+     * In the Neon aggregate, embedded LogicSugar must never install its own reporter; Neon's
+     * mod_* reporter owns telemetry, and LogicSugar's standalone opt-out/toggle stays out of the
+     * bundled settings page while its bundle keys remain present for parity.
+     */
+    private static void embeddedLogicSugarContract(Path root) throws IOException{
+        String mod = read(root.resolve("src/main/java/logicsugar/LogicSugarMod.java"));
+        String init = methodBody(mod, "public void init(){");
+        int guard = init.indexOf("if(bekBundled) return;");
+        int install = init.indexOf("PostHogReporter.install()");
+        check(guard >= 0 && install >= 0 && guard < install,
+            "embedded LogicSugar must skip installing its reporter when bundled");
+
+        String reporter = read(root.resolve("src/main/java/logicsugar/PostHogReporter.java"));
+        String load = methodBody(reporter, "private void onClientLoad(){");
+        check(load.contains("LogicSugarMod.bekBundled"),
+            "embedded LogicSugar reporter must defensively skip installation when bundled");
+        check(reporter.contains("keyTelemetryEnabled = \"logicsugar-telemetry-enabled\""),
+            "embedded LogicSugar telemetry opt-out key must be preserved");
+        check(load.contains("Core.settings.defaults(keyTelemetryEnabled, true)")
+                && load.contains("if(!isTelemetryEnabled())"),
+            "embedded LogicSugar telemetry must default on and honor its standalone opt-out");
+
+        String settings = read(root.resolve("src/main/java/logicsugar/LogicSugarSettings.java"));
+        String settingsBuild = methodBody(settings,
+            "private static void build(SettingsMenuDialog.SettingsTable table, boolean includeJumpLines)");
+        check(settingsBuild.contains("if(!LogicSugarMod.bekBundled)")
+                && settingsBuild.contains("addTelemetryPref(table)"),
+            "LogicSugar telemetry toggle must be standalone-only");
+        check(!methodBody(mod, "public void bekBuildSettings(").contains("keyTelemetryEnabled"),
+            "bundled Neon LogicSugar settings must not duplicate the standalone telemetry toggle");
+
+        String embeddedUpdate = methodBody(reporter, "private void onUpdate(){");
+        check(compactContains(embeddedUpdate, "shouldEnterInactiveTransition(lastTickNanos, activeNanos)")
+                && compactContains(embeddedUpdate, "rollActiveForExitLocked()"),
+            "embedded LogicSugar must use the one-shot leave-play transition that discards sub-second remainder");
+        String embeddedResume = methodBody(reporter, "private void onAppResume(){");
+        check(compactContains(embeddedResume, "shouldRetryFailedUploadLocked(lastUploadFailed,"),
+            "embedded LogicSugar app resume must be failure-gated like Neon");
+        String embeddedTaskRun = methodBody(reporter, "public void run(){");
+        String compactEmbeddedRun = compact(embeddedTaskRun);
+        int embeddedAbortAt = compactEmbeddedRun.indexOf(compact("if(!isTelemetryEnabled())"));
+        int embeddedSendAt = compactEmbeddedRun.indexOf("sendJson(");
+        check(embeddedAbortAt >= 0 && embeddedSendAt >= 0 && embeddedAbortAt < embeddedSendAt,
+            "embedded LogicSugar upload task must re-check the runtime opt-out before each upload");
+        check(compactContains(embeddedTaskRun, "releaseInFlight(uploads, index)"),
+            "embedded LogicSugar aborted batches must release remaining in-flight markers");
+
+        String host = read(root.resolve("src/main/java/bektools/BekToolsMod.java"));
+        int markBundledAt = host.indexOf("markBundled(moduleLogicSugar, () -> LogicSugarMod.bekBundled = true)");
+        int initAt = host.indexOf("logicSugar = initializeModule(moduleLogicSugar");
+        check(markBundledAt >= 0 && initAt >= 0 && markBundledAt < initAt,
+            "Neon must set LogicSugarMod.bekBundled before constructing/initializing embedded LogicSugar");
+
+        String[] telemetryKeys = {
+            "setting.logicsugar-telemetry-enabled.name",
+            "setting.logicsugar-telemetry-enabled.description"
+        };
+        for(String bundle : new String[]{"bundle.properties", "bundle_zh_CN.properties", "bundle_zh_TW.properties"}){
+            String text = read(root.resolve("src/main/resources/bundles").resolve(bundle));
+            for(String key : telemetryKeys){
+                check(text.contains(key + "="), bundle + " is missing " + key);
+            }
+            if("bundle.properties".equals(bundle)){
+                check(text.contains("turning it back on takes effect after a game restart"),
+                    "embedded English telemetry description must document restart-to-enable");
+            }
+        }
+    }
+
+    private static String methodBody(String source, String signature){
+        int start = source.indexOf(signature);
+        check(start >= 0, "missing source signature: " + signature);
+        int brace = source.indexOf('{', start);
+        check(brace >= 0, "missing body for: " + signature);
+        int depth = 0;
+        for(int i = brace; i < source.length(); i++){
+            char c = source.charAt(i);
+            if(c == '{') depth++;
+            if(c == '}' && --depth == 0){
+                return source.substring(brace, i + 1);
+            }
+        }
+        throw new AssertionError("unclosed body for: " + signature);
+    }
+
     private static String read(Path path) throws IOException{
         check(Files.isRegularFile(path), "missing source file: " + path);
         return Files.readString(path, StandardCharsets.UTF_8);
+    }
+
+    /** Whitespace-independent source nail so formatting/wrapping cannot break the contract. */
+    private static String compact(String source){
+        return source == null ? "" : source.replaceAll("\\s+", "");
+    }
+
+    private static boolean compactContains(String source, String needle){
+        return compact(source).contains(compact(needle));
     }
 
     private static void require(String json, String needle, String what){

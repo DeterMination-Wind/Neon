@@ -16,7 +16,7 @@ Neon 使用独立的 JavaExec 进程执行断言式测试。运行 `test` 或 `c
 | `reconnectSearchTest` | 在 3×2 网格穷举所有非空有序起点子集和非空目标集合，另测 2,000 个含重复点的随机输入，与原先的整图 FIFO 搜索对照两个端点。 |
 | `standaloneUpdateCheckTest` | 离线检查八个独立入口的设置、记时点、并发检查和版本比较。 |
 | `neonFeedbackTest` | 检查 Neon 反馈对话框的 `mod_feedback` 事件载荷、JSON 转义、反馈按钮接线，以及中英繁本地与合并 bundle 的反馈文案键。 |
-| `neonTelemetryTest` | 检查 `mod_daily_active` / `mod_session_end` 载荷（`telemetry_version:2`、`active_date`、数值 `usage_minutes`、无 `player_name`）、墙钟计时辅助、按日待发状态编解码、源码不得再用帧 delta、必须有暂停/恢复监听，以及 `submods.LogicSugar` 按模块是否加载上报。 |
+| `neonTelemetryTest` | 检查 `mod_daily_active` / `mod_session_end` 载荷（`telemetry_version:2`、`active_date`、数值 `usage_minutes`、无 `player_name`、`mod_session_end` 使用检查点/上传时间戳而非当日首次活跃时间）、墙钟计时辅助、按日待发状态编解码、15 分钟检查点与仅失败后 60 秒重试的调度语义、离开活跃游玩后丢弃亚秒余量使非活跃分支只执行一次、上传成功清除失败标志而上传线程在每批每条发送前复查 `neon-telemetry-enabled` 并释放 in-flight 标记、关闭时各上传入口均被拦截而反馈仍可用、源码不得再用帧 delta、必须有暂停/恢复监听、`submods.LogicSugar` 按模块是否加载上报，以及内嵌 LogicSugar 在 `bekBundled` 下跳过自身 reporter、使用离场丢弃亚秒余量的一次性转换与失败门控的恢复重试、上传线程每条前复查开关并释放 in-flight 标记、独立形态遥测开关只出现在独立设置页且合并 bundle 含对应键与“关闭启动后需重启生效”的说明文案。 |
 
 ```powershell
 .\gradlew.bat test              # 运行全部回归任务

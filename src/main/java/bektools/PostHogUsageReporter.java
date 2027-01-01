@@ -46,14 +46,33 @@ import java.util.function.Supplier;
  * active play starts and is retried until accepted, so DAU no longer depends on whether the
  * player exits cleanly or an exit-time upload succeeds. Duration ({@code mod_session_end}) is
  * accumulated in wall-clock time while the game is actively playing (not paused, not in the
- * editor), bucketed per local day and flushed periodically plus on pause/dispose/shutdown.
- * Failed uploads remain persisted per day with their original timestamps and are retried on the
- * next launch.</p>
+ * editor), bucketed per local day and uploaded in incremental chunks only on the 15-minute
+ * active-play checkpoint, when active play ends (leaving play, app pause, dispose, shutdown),
+ * or when retrying a previously failed upload after at least 60 seconds. Newly accumulated
+ * usage never triggers a per-minute upload on its own. Failed uploads remain persisted per day
+ * and are retried on the next launch; {@code mod_session_end} carries the checkpoint/upload
+ * timestamp while {@code active_date} remains the local-day bucket key.</p>
  */
 final class PostHogUsageReporter{
     static final String keyTelemetryEnabled = "neon-telemetry-enabled";
+    /**
+     * Duration stream. Kept as {@code mod_session_end} for dashboard compatibility even though it
+     * is emitted incrementally (15-minute checkpoint, end of active play, or retry of a failed
+     * upload) rather than only at session end. The event {@code timestamp} is the actual
+     * checkpoint/upload moment in UTC; {@code active_date} stays the local day the minutes belong
+     * to. The {@code neon-telemetry-enabled} opt-out suppresses all usage/presence uploads;
+     * feedback is unaffected by the opt-out.
+     */
     static final String eventName = "mod_session_end";
+    /**
+     * Presence stream, one event per player per local day, timestamped at that day's first active
+     * play moment; retried until accepted so DAU does not depend on a clean exit.
+     */
     static final String eventDailyActive = "mod_daily_active";
+    /**
+     * User-submitted feedback from the in-app dialog; delivered even when
+     * {@code neon-telemetry-enabled=false}.
+     */
     static final String eventFeedback = "mod_feedback";
     /** Bumped whenever the meaning/unit of a property changes; PostHog queries key on this. */
     static final int telemetryVersion = 2;
@@ -90,6 +109,8 @@ final class PostHogUsageReporter{
     private ExecutorService uploadExecutor;
     private volatile UploadTask lastTask;
     private volatile long lastUploadAttemptMillis;
+    /** True only after an actual upload task failed; gates periodic retries while active. */
+    private volatile boolean lastUploadFailed;
     private volatile PlayerIdResolution cachedIdResolution;
 
     // Main-thread timing state, also guarded by stateLock when snapshots/persists are built.
@@ -227,19 +248,21 @@ final class PostHogUsageReporter{
                     rollActiveLocked();
                     persist = true;
                 }
-                if(activeSinceUploadNanos >= uploadIntervalSeconds * 1_000_000_000L){
+                if(shouldCheckpointUsage(activeSinceUploadNanos)){
                     rollActiveLocked();
                     activeSinceUploadNanos = 0L;
                     persist = true;
                     schedule = true;
                 }
-                if(!schedule && hasUploadablePendingLocked()
-                    && millis - lastUploadAttemptMillis >= retryPendingMillis){
+                if(shouldRetryFailedUpload(lastUploadFailed, hasUploadablePendingLocked(),
+                    millis - lastUploadAttemptMillis)){
                     schedule = true;
                 }
-            }else if(lastTickNanos != 0L || activeNanos > 0L){
+            }else if(shouldHandleInactiveTransition(lastTickNanos, activeNanos)){
                 lastTickNanos = 0L;
-                rollActiveLocked();
+                // Discard the sub-second remainder so this branch runs once on leaving play,
+                // not every frame while paused/in menus.
+                rollActiveLocked(true);
                 activeSinceUploadNanos = 0L;
                 persist = true;
                 if(hasUploadablePendingLocked()) schedule = true;
@@ -251,12 +274,60 @@ final class PostHogUsageReporter{
         if(schedule) scheduleAsyncUpload();
     }
 
-    /** Caller must hold {@link #stateLock}. */
+    /**
+     * Usage is uploaded on the 15-minute active-play checkpoint, never because usage alone has
+     * accumulated past a minute.
+     */
+    static boolean shouldCheckpointUsage(long activeSinceUploadNanos){
+        return activeSinceUploadNanos >= uploadIntervalSeconds * 1_000_000_000L;
+    }
+
+    /**
+     * Retries while actively playing are allowed only after an actual upload failure and wait at
+     * least {@link #retryPendingMillis} since the last attempt.
+     */
+    static boolean shouldRetryFailedUpload(boolean lastUploadFailed, boolean hasUploadablePending, long millisSinceLastAttempt){
+        return lastUploadFailed && hasUploadablePending && millisSinceLastAttempt >= retryPendingMillis;
+    }
+
+    /** Whether a frame still needs the one-shot leave-active roll/persist/schedule transition. */
+    static boolean shouldHandleInactiveTransition(long lastTickNanos, long activeNanos){
+        return lastTickNanos != 0L || activeNanos > 0L;
+    }
+
+    /**
+     * Remainder left in the active accumulator after rolling whole seconds. Leaving active play,
+     * pausing or flushing discards the sub-second remainder so the inactive branch runs once.
+     */
+    static long activeRemainderNanos(long activeNanos, boolean discardRemainder){
+        if(activeNanos <= 0L || discardRemainder) return 0L;
+        return activeNanos % 1_000_000_000L;
+    }
+
+    /** A successful upload task clears the retry flag; any incomplete/failed task sets it. */
+    static boolean nextUploadFailedFlag(boolean allOk){
+        return !allOk;
+    }
+
+    /** Runtime opt-out check applied before each upload in a submitted batch. */
+    static boolean shouldAbortUploadBatch(boolean telemetryEnabled){
+        return !telemetryEnabled;
+    }
+
+    /** Caller must hold {@link #stateLock}. Keeps the sub-second remainder for while-active rolls. */
     private void rollActiveLocked(){
-        if(activeNanos <= 0L || activeDate.isEmpty()) return;
+        rollActiveLocked(false);
+    }
+
+    /** Caller must hold {@link #stateLock}. */
+    private void rollActiveLocked(boolean discardRemainder){
+        if(activeNanos <= 0L || activeDate.isEmpty()){
+            if(discardRemainder) activeNanos = 0L;
+            return;
+        }
         long seconds = activeNanos / 1_000_000_000L;
+        activeNanos = activeRemainderNanos(activeNanos, discardRemainder);
         if(seconds <= 0L) return;
-        activeNanos -= seconds * 1_000_000_000L;
         UsageEntry entry = pendingUsage.get(activeDate);
         if(entry == null){
             entry = new UsageEntry(activeTimestamp, 0L);
@@ -325,7 +396,7 @@ final class PostHogUsageReporter{
             boolean schedule;
             synchronized(stateLock){
                 lastTickNanos = 0L;
-                rollActiveLocked();
+                rollActiveLocked(true);
                 activeSinceUploadNanos = 0L;
                 persistStateLocked();
                 schedule = hasUploadablePendingLocked();
@@ -341,7 +412,8 @@ final class PostHogUsageReporter{
         boolean schedule;
         synchronized(stateLock){
             lastTickNanos = 0L;
-            schedule = hasUploadablePendingLocked();
+            schedule = shouldRetryFailedUpload(lastUploadFailed, hasUploadablePendingLocked(),
+                System.currentTimeMillis() - lastUploadAttemptMillis);
         }
         if(schedule) scheduleAsyncUpload();
     }
@@ -354,7 +426,7 @@ final class PostHogUsageReporter{
         int usageCount;
         synchronized(stateLock){
             lastTickNanos = 0L;
-            rollActiveLocked();
+            rollActiveLocked(true);
             activeSinceUploadNanos = 0L;
             persistStateLocked();
             activeCount = pendingActive.size();
@@ -457,6 +529,8 @@ final class PostHogUsageReporter{
 
         if(!pendingUsage.isEmpty()){
             Map<String, Boolean> submods = resolveSubmodStates();
+            // Event time is the checkpoint/upload moment; active_date remains the local-day bucket.
+            String uploadTimestamp = utcTimestamp(System.currentTimeMillis());
             for(Map.Entry<String, UsageEntry> entry : pendingUsage.entrySet()){
                 String date = entry.getKey();
                 UsageEntry usage = entry.getValue();
@@ -466,7 +540,7 @@ final class PostHogUsageReporter{
                 long sentSeconds = minutes * 60L;
                 usage.inFlightSeconds += sentSeconds;
                 uploads.add(Upload.usage(date, sentSeconds, usagePayload(distinctId, gameVersion, modVersion,
-                    minutes, usage.timestamp, date, submods)));
+                    minutes, uploadTimestamp, date, submods)));
             }
         }
         return uploads;
@@ -1044,6 +1118,7 @@ final class PostHogUsageReporter{
 
         void releaseAll(){
             releaseInFlight(uploads, 0);
+            lastUploadFailed = true;
         }
 
         @Override
@@ -1052,6 +1127,11 @@ final class PostHogUsageReporter{
             int index = 0;
             try{
                 for(; index < uploads.size(); index++){
+                    if(shouldAbortUploadBatch(isTelemetryEnabled())){
+                        ok = false;
+                        Log.info(logTag + " telemetry disabled; aborting remaining uploads in batch.");
+                        break;
+                    }
                     Upload upload = uploads.get(index);
                     if(!postJson(upload.json, feedbackUserAgent, uploadRequestTimeoutMs)){
                         ok = false;
@@ -1065,6 +1145,7 @@ final class PostHogUsageReporter{
             }finally{
                 releaseInFlight(uploads, index);
                 allOk = ok && index == uploads.size();
+                lastUploadFailed = nextUploadFailedFlag(allOk);
                 done.countDown();
             }
         }
